@@ -149,6 +149,9 @@ def listar_medidas(cliente_id: int, costurera=None):
         consulta = Q(prenda_id__in=ids_prendas)
         if any(categoria == "BEBE" for _, categoria in asignadas):
             consulta |= Q(categoria__nombre="BEBE", prenda__isnull=True)
+        if asignadas:
+            # Lo que ella misma tomó, aunque haya elegido otra categoría o prenda.
+            consulta |= Q(tomada_por=costurera)
         medidas = medidas.filter(consulta)
     return medidas.select_related("categoria", "prenda", "tomada_por")
 
