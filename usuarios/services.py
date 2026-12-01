@@ -270,6 +270,11 @@ def obtener_costurera_activa(usuario_id: int) -> Usuario | None:
     return Usuario.objects.filter(pk=usuario_id, rol="costurera", activo=True).first()
 
 
+def listar_costureras_activas():
+    """Costureras que pueden recibir pedidos (solo id y nombre se exponen)."""
+    return Usuario.objects.filter(rol="costurera", activo=True).order_by("nombre", "id")
+
+
 def editar_usuario(usuario: Usuario, datos: dict, actor: Usuario) -> Usuario:
     """Edita nombre, correo o rol (2.2, RF-M0-03).
 

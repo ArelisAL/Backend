@@ -10,6 +10,10 @@ class AsignacionInvalidas(Exception):
     """Pedido o costurera no disponibles para asignación."""
 
 
+def costureras_disponibles():
+    return usuarios_services.listar_costureras_activas()
+
+
 def asignar_pedido(codigo: str, costurera_id: int):
     costurera = usuarios_services.obtener_costurera_activa(costurera_id)
     if costurera is None:

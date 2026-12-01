@@ -12,6 +12,13 @@ class Tela(models.Model):
     precio_metro = models.DecimalField(max_digits=10, decimal_places=2)
     proveedor = models.CharField(max_length=150)
     stock_minimo = models.DecimalField(max_digits=10, decimal_places=2, default=5)
+    # Colores en que se consigue la tela (solo informativo: el stock es por tela).
+    colores_disponibles = models.JSONField(default=list, blank=True)
+    # Foto de la tela guardada en la base de datos: Vercel no conserva archivos
+    # y la imagen solo se entrega con sesión de administradora (no es pública).
+    imagen = models.BinaryField(blank=True, null=True, editable=False)
+    imagen_tipo = models.CharField(max_length=20, blank=True, default="")
+    imagen_actualizada_en = models.DateTimeField(blank=True, null=True)
 
     class Meta:
         verbose_name = "tela"
@@ -20,6 +27,30 @@ class Tela(models.Model):
 
     def __str__(self) -> str:
         return f"{self.nombre} ({self.color})"
+
+
+class ColorTela(models.Model):
+    """Color en que se consigue una tela, con su propia foto opcional.
+
+    Pedido de la cliente (01/12/2026): la administradora agrega una foto por
+    color para ver cómo se ve cada uno. La lista de nombres sigue también en
+    ``Tela.colores_disponibles`` para no romper a los clientes existentes.
+    """
+
+    tela = models.ForeignKey(Tela, on_delete=models.CASCADE, related_name="colores")
+    nombre = models.CharField(max_length=40)
+    orden = models.PositiveIntegerField(default=0)
+    imagen = models.BinaryField(blank=True, null=True, editable=False)
+    imagen_tipo = models.CharField(max_length=20, blank=True, default="")
+    imagen_actualizada_en = models.DateTimeField(blank=True, null=True)
+
+    class Meta:
+        verbose_name = "color de tela"
+        verbose_name_plural = "colores de tela"
+        ordering = ["orden", "id"]
+
+    def __str__(self) -> str:
+        return f"{self.tela.nombre} · {self.nombre}"
 
 
 class UsoTela(models.Model):
