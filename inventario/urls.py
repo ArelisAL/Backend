@@ -23,6 +23,11 @@ urlpatterns = [
         name="tela_imagen",
     ),
     path(
+        "telas/<int:tela_id>/colores/<int:color_id>/imagen/",
+        views.TelaColorImagenView.as_view(),
+        name="tela_color_imagen",
+    ),
+    path(
         "pedidos/<str:codigo>/consumos/",
         views.PedidoConsumosView.as_view(),
         name="pedido_consumos",

@@ -11,6 +11,7 @@ from .permissions import AccesoMedidasCliente, EsAdministradoraORecepcionista
 from .serializers import (
     ClienteSerializer,
     CrearClienteSerializer,
+    EditarClienteSerializer,
     FiltroClientesSerializer,
     MedidaSerializer,
     RegistrarMedidaSerializer,
@@ -73,6 +74,54 @@ class ClienteDetailView(APIView):
             )
         return Response(ClienteSerializer(cliente).data)
 
+    @extend_schema(
+        request=EditarClienteSerializer,
+        responses={
+            200: ClienteSerializer,
+            400: OpenApiResponse(description="Datos inválidos"),
+            401: OpenApiResponse(description="Token JWT inválido o ausente"),
+            403: OpenApiResponse(description="Rol sin permiso"),
+            404: OpenApiResponse(description="Cliente inexistente"),
+            409: OpenApiResponse(description="Teléfono o correo de otro cliente"),
+        },
+    )
+    def patch(self, request, cliente_id: int, *args, **kwargs):
+        entrada = EditarClienteSerializer(data=request.data, partial=True)
+        entrada.is_valid(raise_exception=True)
+        try:
+            cliente = services.editar_cliente(
+                services.obtener_cliente(cliente_id), entrada.validated_data
+            )
+        except services.ClienteNoEncontrado:
+            return _error(
+                "no_encontrado", "El cliente no existe.", status.HTTP_404_NOT_FOUND
+            )
+        except services.ClienteDuplicado as exc:
+            return _error("cliente_duplicado", str(exc), status.HTTP_409_CONFLICT)
+        except services.DatosClienteInvalidos as exc:
+            return _error("datos_invalidos", str(exc), status.HTTP_400_BAD_REQUEST)
+        return Response(ClienteSerializer(cliente).data)
+
+    @extend_schema(
+        responses={
+            204: OpenApiResponse(description="Cliente eliminado"),
+            401: OpenApiResponse(description="Token JWT inválido o ausente"),
+            403: OpenApiResponse(description="Rol sin permiso"),
+            404: OpenApiResponse(description="Cliente inexistente"),
+            409: OpenApiResponse(description="El cliente tiene pedidos"),
+        },
+    )
+    def delete(self, request, cliente_id: int, *args, **kwargs):
+        try:
+            services.eliminar_cliente(services.obtener_cliente(cliente_id))
+        except services.ClienteNoEncontrado:
+            return _error(
+                "no_encontrado", "El cliente no existe.", status.HTTP_404_NOT_FOUND
+            )
+        except services.ClienteConPedidos as exc:
+            return _error("cliente_con_pedidos", str(exc), status.HTTP_409_CONFLICT)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class ClienteMedidasView(APIView):
     permission_classes = [AccesoMedidasCliente]
@@ -98,7 +147,9 @@ class ClienteMedidasView(APIView):
             201: MedidaSerializer,
             400: OpenApiResponse(description="Medidas inválidas"),
             401: OpenApiResponse(description="Token JWT inválido o ausente"),
-            403: OpenApiResponse(description="Rol sin permiso"),
+            403: OpenApiResponse(
+                description="Solo la costurera con pedidos de ese cliente"
+            ),
             404: OpenApiResponse(description="Cliente inexistente"),
         },
     )
@@ -118,6 +169,8 @@ class ClienteMedidasView(APIView):
             return _error(
                 "no_encontrado", "El cliente no existe.", status.HTTP_404_NOT_FOUND
             )
+        except services.MedidaSinPermiso as exc:
+            return _error("sin_permiso", str(exc), status.HTTP_403_FORBIDDEN)
         except services.DatosDeMedidaInvalidos as exc:
             return _error("medidas_invalidas", str(exc), status.HTTP_400_BAD_REQUEST)
         return Response(MedidaSerializer(medida).data, status=status.HTTP_201_CREATED)

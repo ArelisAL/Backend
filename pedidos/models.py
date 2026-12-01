@@ -89,3 +89,31 @@ class ServicioPedido(models.Model):
 
     def __str__(self) -> str:
         return f"{self.pedido.codigo} · {self.servicio.nombre} × {self.cantidad}"
+
+
+class FotoPedido(models.Model):
+    """Foto del trabajo que toma la costurera al avanzar hacia «Terminado».
+
+    Pedido de la cliente (01/12/2026). Se guarda en la base de datos porque
+    Vercel no conserva archivos, y solo se entrega con sesión (no es pública).
+    """
+
+    pedido = models.ForeignKey(Pedido, on_delete=models.CASCADE, related_name="fotos")
+    imagen = models.BinaryField(editable=False)
+    imagen_tipo = models.CharField(max_length=20)
+    estado_pedido = models.CharField(max_length=20, choices=Pedido.ESTADOS)
+    nota = models.CharField(max_length=200, blank=True)
+    subida_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="fotos_pedido_subidas",
+    )
+    creada_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["creada_en", "id"]
+        verbose_name = "foto del pedido"
+        verbose_name_plural = "fotos del pedido"
+
+    def __str__(self) -> str:
+        return f"Foto {self.pk} de {self.pedido.codigo}"

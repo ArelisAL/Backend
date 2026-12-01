@@ -16,15 +16,22 @@ class EsAdministradoraORecepcionista(BasePermission):
 
 
 class AccesoMedidasCliente(BasePermission):
-    """Costurera solo accede a medidas ligadas a sus pedidos asignados."""
+    """Consulta: administración, recepción y la costurera de sus pedidos.
 
-    message = "Solo puedes consultar medidas de clientes con pedidos asignados."
+    Registro: solo la costurera, y solo para clientes con pedidos asignados a
+    ella (decisión de la cliente, 01/12/2026: solo la costurera toma medidas).
+    """
+
+    message = (
+        "Solo la costurera puede tomar medidas, y solo de clientes con "
+        "pedidos asignados a ella."
+    )
 
     def has_permission(self, request, view):
         usuario = request.user
         rol = getattr(usuario, "rol", None)
         if rol in {"administradora", "recepcionista"}:
-            return True
+            return request.method == "GET"
         if rol != "costurera":
             return False
         from pedidos import services as pedidos_services
