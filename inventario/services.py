@@ -1,5 +1,6 @@
 """Reglas de telas y descuento atómico al iniciar confección (RF-13/14)."""
 
+import base64
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
@@ -23,6 +24,87 @@ class TelaNoEncontrada(Exception):
     """Una tela solicitada no está en inventario."""
 
 
+class TelaSinImagen(Exception):
+    """La tela todavía no tiene foto."""
+
+
+MAX_COLORES = 20
+MAX_LARGO_COLOR = 40
+MAX_BYTES_IMAGEN = 2 * 1024 * 1024
+# Firmas de archivo aceptadas; se revisan los bytes, no el nombre ni el tipo
+# que declara el cliente.
+_FIRMAS_IMAGEN = (
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+)
+
+
+def normalizar_colores(colores) -> list[str]:
+    """Limpia la lista de colores: sin vacíos ni repetidos (sin distinguir mayúsculas)."""
+    if colores is None:
+        return []
+    if not isinstance(colores, (list, tuple)):
+        raise DatosInventarioInvalidos("Los colores deben enviarse como una lista.")
+    resultado: list[str] = []
+    vistos: set[str] = set()
+    for color in colores:
+        if not isinstance(color, str):
+            raise DatosInventarioInvalidos("Cada color debe ser un texto.")
+        limpio = " ".join(color.split())
+        if not limpio:
+            continue
+        if len(limpio) > MAX_LARGO_COLOR:
+            raise DatosInventarioInvalidos(
+                f"Cada color puede tener hasta {MAX_LARGO_COLOR} caracteres."
+            )
+        clave = limpio.casefold()
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        resultado.append(limpio)
+    if len(resultado) > MAX_COLORES:
+        raise DatosInventarioInvalidos(
+            f"Una tela puede tener hasta {MAX_COLORES} colores disponibles."
+        )
+    return resultado
+
+
+def tipo_de_imagen(contenido: bytes) -> str:
+    for firma, tipo in _FIRMAS_IMAGEN:
+        if contenido.startswith(firma):
+            return tipo
+    if len(contenido) >= 12 and contenido[:4] == b"RIFF" and contenido[8:12] == b"WEBP":
+        return "image/webp"
+    raise DatosInventarioInvalidos("La imagen debe ser JPG, PNG o WebP.")
+
+
+def guardar_imagen_tela(tela: Tela, contenido: bytes) -> Tela:
+    if not contenido:
+        raise DatosInventarioInvalidos("Selecciona una imagen.")
+    if len(contenido) > MAX_BYTES_IMAGEN:
+        raise DatosInventarioInvalidos("La imagen no puede superar 2 MB.")
+    tela.imagen_tipo = tipo_de_imagen(contenido)
+    tela.imagen = contenido
+    tela.imagen_actualizada_en = timezone.now()
+    tela.save(update_fields=["imagen", "imagen_tipo", "imagen_actualizada_en"])
+    return tela
+
+
+def quitar_imagen_tela(tela: Tela) -> Tela:
+    tela.imagen = None
+    tela.imagen_tipo = ""
+    tela.imagen_actualizada_en = None
+    tela.save(update_fields=["imagen", "imagen_tipo", "imagen_actualizada_en"])
+    return tela
+
+
+def imagen_como_data_url(tela: Tela) -> str:
+    if not tela.imagen:
+        raise TelaSinImagen
+    codificada = base64.b64encode(bytes(tela.imagen)).decode("ascii")
+    return f"data:{tela.imagen_tipo};base64,{codificada}"
+
+
 def _decimal_positivo(valor, etiqueta: str) -> Decimal:
     if isinstance(valor, bool):
         raise DatosInventarioInvalidos(f"{etiqueta} debe ser numérico.")
@@ -44,12 +126,15 @@ def _decimal_positivo(valor, etiqueta: str) -> Decimal:
 
 
 def listar_telas():
-    return Tela.objects.all().order_by("nombre", "id")
+    # La foto no se carga en los listados: se pide aparte en /telas/{id}/imagen/.
+    return Tela.objects.defer("imagen").order_by("nombre", "id")
 
 
 def listar_telas_stock_bajo():
-    return Tela.objects.filter(metros_disponibles__lte=F("stock_minimo")).order_by(
-        "metros_disponibles", "nombre", "id"
+    return (
+        Tela.objects.defer("imagen")
+        .filter(metros_disponibles__lte=F("stock_minimo"))
+        .order_by("metros_disponibles", "nombre", "id")
     )
 
 
@@ -80,6 +165,7 @@ def crear_tela(datos: dict) -> Tela:
         precio_metro=precio,
         proveedor=datos["proveedor"].strip(),
         stock_minimo=minimo,
+        colores_disponibles=normalizar_colores(datos.get("colores_disponibles")),
     )
 
 
@@ -130,6 +216,8 @@ def editar_tela(tela: Tela, datos: dict) -> Tela:
                 "El stock mínimo no puede ser negativo ni superar dos decimales."
             )
         tela.stock_minimo = minimo
+    if "colores_disponibles" in datos:
+        tela.colores_disponibles = normalizar_colores(datos["colores_disponibles"])
     tela.save()
     return tela
 

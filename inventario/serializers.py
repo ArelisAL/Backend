@@ -9,6 +9,7 @@ from .models import Tela, UsoTela
 
 class TelaSerializer(serializers.ModelSerializer):
     stock_bajo = serializers.SerializerMethodField()
+    tiene_imagen = serializers.SerializerMethodField()
 
     class Meta:
         model = Tela
@@ -21,11 +22,31 @@ class TelaSerializer(serializers.ModelSerializer):
             "proveedor",
             "stock_minimo",
             "stock_bajo",
+            "colores_disponibles",
+            "tiene_imagen",
+            "imagen_actualizada_en",
         ]
-        read_only_fields = ["id", "stock_bajo"]
+        read_only_fields = [
+            "id",
+            "stock_bajo",
+            "tiene_imagen",
+            "imagen_actualizada_en",
+        ]
 
     def get_stock_bajo(self, tela) -> bool:
         return tela.metros_disponibles <= tela.stock_minimo
+
+    def get_tiene_imagen(self, tela) -> bool:
+        # No se lee el campo binario: los listados lo difieren.
+        return tela.imagen_actualizada_en is not None
+
+
+def _lista_colores(**kwargs):
+    return serializers.ListField(
+        child=serializers.CharField(max_length=40, allow_blank=True),
+        max_length=40,
+        **kwargs,
+    )
 
 
 class CrearTelaSerializer(serializers.Serializer):
@@ -37,6 +58,7 @@ class CrearTelaSerializer(serializers.Serializer):
     stock_minimo = serializers.DecimalField(
         max_digits=10, decimal_places=2, required=False, default=5
     )
+    colores_disponibles = _lista_colores(required=False, default=list)
 
 
 class EditarTelaSerializer(serializers.Serializer):
@@ -52,6 +74,17 @@ class EditarTelaSerializer(serializers.Serializer):
     stock_minimo = serializers.DecimalField(
         max_digits=10, decimal_places=2, required=False
     )
+    colores_disponibles = _lista_colores(required=False)
+
+
+class SubirImagenTelaSerializer(serializers.Serializer):
+    imagen = serializers.FileField(allow_empty_file=False)
+
+
+class ImagenTelaSerializer(serializers.Serializer):
+    imagen = serializers.CharField(help_text="Imagen como data URL (base64).")
+    tipo = serializers.CharField()
+    actualizada_en = serializers.DateTimeField()
 
 
 class ErrorInventarioSerializer(serializers.Serializer):
