@@ -93,10 +93,25 @@ class ErrorInventarioSerializer(serializers.Serializer):
 
 
 class TelaOpcionConsumoSerializer(serializers.ModelSerializer):
+    """Datos para escoger tela: sin precio ni proveedor, con foto y colores."""
+
+    tiene_imagen = serializers.SerializerMethodField()
+
     class Meta:
         model = Tela
-        fields = ["id", "nombre", "color", "metros_disponibles"]
+        fields = [
+            "id",
+            "nombre",
+            "color",
+            "metros_disponibles",
+            "colores_disponibles",
+            "tiene_imagen",
+            "imagen_actualizada_en",
+        ]
         read_only_fields = fields
+
+    def get_tiene_imagen(self, tela) -> bool:
+        return tela.imagen_actualizada_en is not None
 
 
 class UsoTelaSerializer(serializers.ModelSerializer):

@@ -77,6 +77,9 @@ def test_recepcion_registra_sin_descontar_y_admin_confirma_atomicamente(
         "nombre": "Algodón de prueba",
         "color": "Lila",
         "metros_disponibles": "10.00",
+        "colores_disponibles": [],
+        "tiene_imagen": False,
+        "imagen_actualizada_en": None,
     }
     assert "proveedor" not in opciones["results"][0]
     assert "precio_metro" not in opciones["results"][0]

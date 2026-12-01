@@ -199,10 +199,29 @@ def test_tela_inexistente_responde_404(client, admin):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("rol", ["recepcionista", "costurera"])
-def test_solo_la_administradora_ve_o_cambia_la_imagen(client, tela, rol):
-    client.force_authenticate(_usuario(rol))
+def test_recepcion_ve_la_foto_y_los_colores_al_escoger_tela(client, tela):
+    services.guardar_imagen_tela(tela, PNG_MINIMO)
+    tela.colores_disponibles = ["Crudo", "Beige"]
+    tela.save(update_fields=["colores_disponibles"])
+    client.force_authenticate(_usuario("recepcionista"))
+    opcion = client.get("/api/v1/telas/opciones-consumo/").json()["results"][0]
+    assert opcion["tiene_imagen"] is True
+    assert opcion["colores_disponibles"] == ["Crudo", "Beige"]
+    consulta = client.get(f"/api/v1/telas/{tela.id}/imagen/")
+    assert consulta.status_code == 200
+    assert consulta.json()["imagen"].startswith("data:image/png;base64,")
+
+
+@pytest.mark.django_db
+def test_costurera_no_ve_la_foto(client, tela):
+    client.force_authenticate(_usuario("costurera"))
     assert client.get(f"/api/v1/telas/{tela.id}/imagen/").status_code == 403
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("rol", ["recepcionista", "costurera"])
+def test_solo_la_administradora_cambia_la_imagen(client, tela, rol):
+    client.force_authenticate(_usuario(rol))
     respuesta = client.put(
         f"/api/v1/telas/{tela.id}/imagen/",
         {"imagen": _archivo(PNG_MINIMO)},

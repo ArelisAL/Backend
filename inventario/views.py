@@ -187,10 +187,19 @@ class TelaDetailView(APIView):
 
 
 class TelaImagenView(APIView):
-    """Foto de una tela: privada, solo para la administradora."""
+    """Foto de una tela, privada (requiere sesión).
+
+    La ven quienes escogen telas para un pedido (administradora y recepción);
+    solo la administradora la sube o la quita.
+    """
 
     permission_classes = [EsAdministradora]
     parser_classes = [MultiPartParser, FormParser]
+
+    def get_permissions(self):
+        if self.request.method == "GET":
+            return [PuedeRegistrarConsumos()]
+        return [EsAdministradora()]
 
     def _tela(self, tela_id: int):
         return services.obtener_tela(tela_id)
@@ -199,7 +208,7 @@ class TelaImagenView(APIView):
         responses={
             200: ImagenTelaSerializer,
             401: OpenApiResponse(description="Token JWT inválido o ausente"),
-            403: OpenApiResponse(description="Solo administradora"),
+            403: OpenApiResponse(description="Solo administradora o recepción"),
             404: OpenApiResponse(description="Tela inexistente o sin imagen"),
         },
     )
