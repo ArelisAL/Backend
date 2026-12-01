@@ -25,6 +25,9 @@ class EditarFechaPedidoSerializer(serializers.Serializer):
 class EditarPedidoSerializer(serializers.Serializer):
     fecha_entrega = serializers.DateField(required=False)
     descripcion = serializers.CharField(required=False, allow_blank=True)
+    prenda = serializers.IntegerField(required=False, min_value=1)
+    cliente = serializers.IntegerField(required=False, min_value=1)
+    costurera = serializers.IntegerField(required=False, allow_null=True, min_value=1)
 
 
 class SubirFotoPedidoSerializer(serializers.Serializer):
@@ -61,6 +64,9 @@ class EditarNotaPedidoSerializer(serializers.Serializer):
 
 class PedidoSerializer(serializers.ModelSerializer):
     cliente_nombre = serializers.CharField(source="cliente.nombre", read_only=True)
+    cliente_genero = serializers.CharField(
+        source="cliente.get_genero_display", read_only=True, allow_null=True
+    )
     prenda_nombre = serializers.CharField(source="prenda.nombre", read_only=True)
     categoria_codigo = serializers.CharField(
         source="prenda.categoria.nombre", read_only=True
@@ -80,6 +86,7 @@ class PedidoSerializer(serializers.ModelSerializer):
             "codigo",
             "cliente",
             "cliente_nombre",
+            "cliente_genero",
             "prenda",
             "prenda_nombre",
             "categoria_codigo",
@@ -129,6 +136,11 @@ def serializer_pedido_para(usuario):
 class AgregarServicioPedidoSerializer(serializers.Serializer):
     servicio = serializers.IntegerField(min_value=1)
     cantidad = serializers.IntegerField(min_value=1, default=1)
+    detalle = serializers.CharField(required=False, allow_blank=True, max_length=200)
+
+
+class EditarServicioPedidoSerializer(serializers.Serializer):
+    cantidad = serializers.IntegerField(required=False, min_value=1)
     detalle = serializers.CharField(required=False, allow_blank=True, max_length=200)
 
 

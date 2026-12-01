@@ -59,6 +59,7 @@ def crear_cliente(datos: dict) -> Cliente:
                 nombre=nombre,
                 telefono=telefono,
                 correo=correo,
+                genero=datos.get("genero") or None,
             )
     except IntegrityError as exc:
         # También cubre una colisión concurrente protegida por UNIQUE en BD.
@@ -89,7 +90,7 @@ def obtener_cliente(cliente_id: int) -> Cliente:
 
 
 def editar_cliente(cliente: Cliente, datos: dict) -> Cliente:
-    """Corrige nombre, teléfono o correo; mantiene la regla de no duplicados."""
+    """Corrige nombre, teléfono, correo o género; mantiene la regla de no duplicados."""
     if "nombre" in datos:
         nombre = (datos["nombre"] or "").strip()
         if not nombre:
@@ -100,6 +101,8 @@ def editar_cliente(cliente: Cliente, datos: dict) -> Cliente:
     if "correo" in datos:
         correo = _normalizar_contacto(datos["correo"])
         cliente.correo = correo.lower() if correo else None
+    if "genero" in datos:
+        cliente.genero = datos["genero"] or None
 
     otros = Cliente.objects.exclude(pk=cliente.pk)
     if cliente.telefono and otros.filter(telefono=cliente.telefono).exists():
@@ -108,7 +111,7 @@ def editar_cliente(cliente: Cliente, datos: dict) -> Cliente:
         raise ClienteDuplicado("Cliente ya registrado")
     try:
         with transaction.atomic():
-            cliente.save(update_fields=["nombre", "telefono", "correo"])
+            cliente.save(update_fields=["nombre", "telefono", "correo", "genero"])
     except IntegrityError as exc:
         raise ClienteDuplicado("Cliente ya registrado") from exc
     return cliente

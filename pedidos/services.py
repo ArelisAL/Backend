@@ -136,28 +136,79 @@ class PedidoNoEditable(Exception):
 
 
 def editar_pedido(pedido: Pedido, datos: dict) -> Pedido:
-    """Recepción y administración corrigen la fecha de entrega o la descripción.
+    """Recepción y administración corrigen los datos del pedido.
 
-    Decisión de la cliente (01/12/2026): la recepcionista también edita el
-    pedido. Un pedido entregado ya no se modifica.
+    Decisiones de la cliente (01/12/2026): la recepcionista edita el pedido y
+    puede cambiar lo que se registró mal. Reglas:
+
+    - Fecha de entrega y descripción: mientras el pedido no esté entregado.
+    - Prenda (y con ella la categoría), clienta y costurera: solo mientras el
+      pedido siga «Pendiente», porque después ya hay trabajo, tela descontada
+      o medidas tomadas para esa prenda.
+    - La clienta no cambia si el pedido ya tiene abonos: el dinero quedó a su
+      nombre.
     """
-    if pedido.estado == Pedido.ENTREGADO:
-        raise PedidoNoEditable("Un pedido entregado ya no se puede modificar.")
-    campos = []
-    if "fecha_entrega" in datos:
-        if datos["fecha_entrega"] < timezone.localdate():
-            raise DatosPedidoInvalidos(
-                "La fecha de entrega no puede ser anterior a hoy."
+    from usuarios import services as usuarios_services
+
+    with transaction.atomic():
+        pedido = obtener_pedido_bloqueado_por_codigo(pedido.codigo)
+        if pedido.estado == Pedido.ENTREGADO:
+            raise PedidoNoEditable("Un pedido entregado ya no se puede modificar.")
+        campos = []
+        if "fecha_entrega" in datos:
+            if datos["fecha_entrega"] < timezone.localdate():
+                raise DatosPedidoInvalidos(
+                    "La fecha de entrega no puede ser anterior a hoy."
+                )
+            pedido.fecha_entrega = datos["fecha_entrega"]
+            campos.append("fecha_entrega")
+        if "descripcion" in datos:
+            pedido.descripcion = (datos["descripcion"] or "").strip()
+            campos.append("descripcion")
+
+        solo_pendiente = [
+            campo for campo in ("prenda", "cliente", "costurera") if campo in datos
+        ]
+        if solo_pendiente and pedido.estado != Pedido.PENDIENTE:
+            raise PedidoNoEditable(
+                "La prenda, la clienta y la costurera solo se cambian mientras "
+                "el pedido sigue en «Pendiente»."
             )
-        pedido.fecha_entrega = datos["fecha_entrega"]
-        campos.append("fecha_entrega")
-    if "descripcion" in datos:
-        pedido.descripcion = (datos["descripcion"] or "").strip()
-        campos.append("descripcion")
-    if not campos:
-        raise DatosPedidoInvalidos("Indica la fecha de entrega o la descripción.")
-    pedido.save(update_fields=campos)
-    return pedido
+        if "prenda" in datos:
+            try:
+                pedido.prenda = catalogo_services.obtener_prenda(datos["prenda"])
+            except catalogo_services.PrendaNoEncontrada:
+                raise DatosPedidoInvalidos(
+                    "La prenda seleccionada no existe en el catálogo."
+                ) from None
+            campos.append("prenda")
+        if "cliente" in datos and datos["cliente"] != pedido.cliente_id:
+            if pedido.pagos.exists():
+                raise PedidoNoEditable(
+                    "No se puede cambiar la clienta: el pedido ya tiene abonos."
+                )
+            try:
+                pedido.cliente = clientes_services.obtener_cliente(datos["cliente"])
+            except clientes_services.ClienteNoEncontrado:
+                raise DatosPedidoInvalidos(
+                    "El cliente seleccionado no existe."
+                ) from None
+            campos.append("cliente")
+        if "costurera" in datos:
+            if datos["costurera"] is None:
+                pedido.costurera = None
+            else:
+                costurera = usuarios_services.obtener_costurera_activa(
+                    datos["costurera"]
+                )
+                if costurera is None:
+                    raise DatosPedidoInvalidos("Selecciona una costurera activa.")
+                pedido.costurera = costurera
+            campos.append("costurera")
+        if not campos:
+            raise DatosPedidoInvalidos("Indica al menos un dato para cambiar.")
+        pedido.save(update_fields=campos)
+        return pedido
 
 
 def eliminar_pedido(codigo: str) -> None:
@@ -387,6 +438,36 @@ def quitar_servicio_pedido(codigo: str, linea_id: int) -> None:
         borradas, _ = ServicioPedido.objects.filter(pedido=pedido, pk=linea_id).delete()
         if not borradas:
             raise DatosPedidoInvalidos("La prenda no pertenece a este pedido.")
+
+
+def editar_servicio_pedido(codigo: str, linea_id: int, datos: dict):
+    """Cambia la cantidad o el detalle de una prenda cotizada.
+
+    Pedido de la cliente (01/12/2026). Solo mientras el total siga abierto; el
+    precio unitario se conserva tal como se cotizó.
+    """
+    from .models import ServicioPedido
+
+    with transaction.atomic():
+        pedido = obtener_pedido_bloqueado_por_codigo(codigo)
+        if pedido.total_cerrado_en is not None:
+            raise TotalYaCerrado("El total del pedido ya está cerrado.")
+        linea = ServicioPedido.objects.filter(pedido=pedido, pk=linea_id).first()
+        if linea is None:
+            raise DatosPedidoInvalidos("La prenda no pertenece a este pedido.")
+        campos = []
+        if "cantidad" in datos:
+            if datos["cantidad"] < 1:
+                raise DatosPedidoInvalidos("La cantidad debe ser al menos 1.")
+            linea.cantidad = datos["cantidad"]
+            campos.append("cantidad")
+        if "detalle" in datos:
+            linea.detalle = (datos["detalle"] or "").strip()
+            campos.append("detalle")
+        if not campos:
+            raise DatosPedidoInvalidos("Indica la cantidad o el detalle.")
+        linea.save(update_fields=campos)
+        return linea
 
 
 def cerrar_total(codigo: str, usuario) -> Pedido:
