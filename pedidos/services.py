@@ -114,13 +114,14 @@ def prendas_asignadas_de_cliente(costurera, cliente_id: int):
     )
 
 
-def puede_trabajar_con_medidas(
-    costurera, cliente_id: int, prenda_id: int | None
-) -> bool:
-    pedidos = Pedido.objects.filter(cliente_id=cliente_id, costurera=costurera)
-    if prenda_id is not None:
-        pedidos = pedidos.filter(prenda_id=prenda_id)
-    return pedidos.exists()
+def puede_trabajar_con_medidas(costurera, cliente_id: int) -> bool:
+    """La costurera toma medidas de los clientes que tienen pedidos suyos.
+
+    Elige libremente la categoría (Mujer, Hombre, Niño/a, Bebé) y la prenda
+    del catálogo: el cuerpo de la persona no siempre coincide con la prenda
+    con la que se registró el pedido (corrección del 01/12/2026).
+    """
+    return Pedido.objects.filter(cliente_id=cliente_id, costurera=costurera).exists()
 
 
 def contar_pedidos_de_cliente(cliente_id: int) -> tuple[int, int]:

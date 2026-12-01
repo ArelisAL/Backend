@@ -106,11 +106,8 @@ def test_permisos_de_medidas_de_la_costurera(datos):
         "FC-0001", datos["cliente"], datos["blusa"], costurera=datos["costurera"]
     )
     cid = datos["cliente"].pk
-    assert services.puede_trabajar_con_medidas(datos["costurera"], cid, None)
-    assert services.puede_trabajar_con_medidas(
-        datos["costurera"], cid, datos["blusa"].pk
-    )
-    assert not services.puede_trabajar_con_medidas(datos["otra"], cid, None)
+    assert services.puede_trabajar_con_medidas(datos["costurera"], cid)
+    assert not services.puede_trabajar_con_medidas(datos["otra"], cid)
     assert services.prendas_asignadas_de_cliente(datos["costurera"], cid) == [
         (datos["blusa"].pk, "MUJER")
     ]

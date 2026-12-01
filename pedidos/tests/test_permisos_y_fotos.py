@@ -98,6 +98,52 @@ def test_costurera_sin_pedido_del_cliente_no_registra(datos):
     assert respuesta.status_code == 403
 
 
+def test_costurera_cambia_la_categoria_al_tomar_medidas(datos):
+    """Corrección 01/12/2026: el pedido es de Mujer (blusa), pero la persona es
+    hombre; la costurera debe poder elegir Hombre y una prenda de esa categoría.
+    """
+    from catalogo.models import CategoriaMedida, Prenda, PrendaMedida, TipoMedida
+
+    hombre = CategoriaMedida.objects.get(nombre="HOMBRE")
+    pecho = TipoMedida.objects.create(
+        codigo="contorno_pecho",
+        nombre="Contorno de pecho",
+        como_se_toma="Alrededor del pecho.",
+        categoria=hombre,
+    )
+    camisa = Prenda.objects.get(codigo="camisas")
+    PrendaMedida.objects.create(prenda=camisa, tipo_medida=pecho, opcional=False)
+    crear_pedido(
+        "FC-0001", datos["cliente"], datos["blusa"], costurera=datos["costurera"]
+    )
+    url = f"/api/v1/clientes/{datos['cliente'].pk}/medidas/"
+    api = _api(datos["costurera"])
+    cuerpo = {
+        "categoria": "HOMBRE",
+        "prenda": camisa.pk,
+        "valores_cm": {"contorno_pecho": 98.5},
+    }
+    respuesta = api.post(url, cuerpo, format="json")
+    assert respuesta.status_code == 201, respuesta.json()
+    assert respuesta.json()["categoria"] == "HOMBRE"
+    # La ve en su historial aunque la prenda no sea la del pedido.
+    listado = api.get(url).json()["results"]
+    assert [m["prenda"] for m in listado] == [respuesta.json()["prenda"]]
+    # La otra costurera sigue sin acceso, elija la categoría que elija.
+    assert _api(datos["otra"]).post(url, cuerpo, format="json").status_code == 403
+
+
+def test_costurera_no_mezcla_prenda_y_categoria(datos):
+    crear_pedido(
+        "FC-0001", datos["cliente"], datos["blusa"], costurera=datos["costurera"]
+    )
+    url = f"/api/v1/clientes/{datos['cliente'].pk}/medidas/"
+    cuerpo = {**_medida(datos), "categoria": "HOMBRE"}
+    respuesta = _api(datos["costurera"]).post(url, cuerpo, format="json")
+    assert respuesta.status_code == 400
+    assert respuesta.json()["error"] == "medidas_invalidas"
+
+
 def test_medidas_sin_token_401(datos):
     url = f"/api/v1/clientes/{datos['cliente'].pk}/medidas/"
     assert ClientSeguro().post(url, _medida(datos), format="json").status_code == 401
