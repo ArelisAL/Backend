@@ -19,6 +19,7 @@ from .serializers import (
     CrearPedidoSerializer,
     EditarNotaPedidoSerializer,
     EditarPedidoSerializer,
+    EditarServicioPedidoSerializer,
     FiltroPedidosSerializer,
     FotoPedidoSerializer,
     ImagenFotoPedidoSerializer,
@@ -392,6 +393,32 @@ class PedidoServiciosView(APIView):
 
 class PedidoServicioDetalleView(APIView):
     permission_classes = [EsAdministradoraORecepcionista]
+
+    @extend_schema(
+        request=EditarServicioPedidoSerializer,
+        responses={
+            200: ServicioPedidoSerializer,
+            400: OpenApiResponse(description="Cantidad inválida o prenda ajena"),
+            404: OpenApiResponse(description="Pedido inexistente"),
+            409: OpenApiResponse(description="El total ya está cerrado"),
+        },
+    )
+    def patch(self, request, codigo: str, linea_id: int, *args, **kwargs):
+        entrada = EditarServicioPedidoSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
+        try:
+            linea = services.editar_servicio_pedido(
+                codigo, linea_id, entrada.validated_data
+            )
+        except services.PedidoNoEncontrado:
+            return _error(
+                "no_encontrado", "El pedido no existe.", status.HTTP_404_NOT_FOUND
+            )
+        except services.DatosPedidoInvalidos as exc:
+            return _error("datos_invalidos", str(exc), status.HTTP_400_BAD_REQUEST)
+        except services.TotalYaCerrado as exc:
+            return _error("total_cerrado", str(exc), status.HTTP_409_CONFLICT)
+        return Response(ServicioPedidoSerializer(linea).data)
 
     @extend_schema(
         responses={

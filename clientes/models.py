@@ -7,9 +7,15 @@ from django.db import models
 class Cliente(models.Model):
     """Persona que encarga prendas; teléfono y correo no se repiten."""
 
+    FEMENINO = "FEMENINO"
+    MASCULINO = "MASCULINO"
+    GENEROS = [(FEMENINO, "Femenino"), (MASCULINO, "Masculino")]
+
     nombre = models.CharField(max_length=200)
     telefono = models.CharField(max_length=30, unique=True, blank=True, null=True)
     correo = models.EmailField(unique=True, blank=True, null=True)
+    # Pedido de la cliente (01/12/2026). Opcional: nulo = «Sin indicar».
+    genero = models.CharField(max_length=10, choices=GENEROS, blank=True, null=True)
 
     class Meta:
         verbose_name = "cliente"

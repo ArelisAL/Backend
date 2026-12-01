@@ -6,16 +6,23 @@ from .models import Cliente, Medida
 
 
 class ClienteSerializer(serializers.ModelSerializer):
+    genero_nombre = serializers.CharField(
+        source="get_genero_display", read_only=True, allow_null=True
+    )
+
     class Meta:
         model = Cliente
-        fields = ["id", "nombre", "telefono", "correo"]
-        read_only_fields = ["id"]
+        fields = ["id", "nombre", "telefono", "correo", "genero", "genero_nombre"]
+        read_only_fields = ["id", "genero_nombre"]
 
 
 class CrearClienteSerializer(serializers.Serializer):
     nombre = serializers.CharField(max_length=200)
     telefono = serializers.CharField(max_length=30, required=False, allow_blank=True)
     correo = serializers.EmailField(required=False, allow_blank=True)
+    genero = serializers.ChoiceField(
+        choices=Cliente.GENEROS, required=False, allow_blank=True, allow_null=True
+    )
 
 
 class EditarClienteSerializer(serializers.Serializer):
@@ -24,6 +31,9 @@ class EditarClienteSerializer(serializers.Serializer):
         max_length=30, required=False, allow_blank=True, allow_null=True
     )
     correo = serializers.EmailField(required=False, allow_blank=True, allow_null=True)
+    genero = serializers.ChoiceField(
+        choices=Cliente.GENEROS, required=False, allow_blank=True, allow_null=True
+    )
 
 
 class FiltroClientesSerializer(serializers.Serializer):
