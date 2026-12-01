@@ -20,8 +20,8 @@ def catalogo():
 
 
 @pytest.fixture
-def recepcion():
-    return crear_usuario("rec-clientes@fran-costuras.test", "recepcionista")
+def taller():
+    return crear_usuario("taller-clientes@fran-costuras.test", "costurera")
 
 
 # --- Clientes ------------------------------------------------------------
@@ -79,26 +79,26 @@ def test_obtener_cliente_inexistente():
 # --- Medidas -------------------------------------------------------------
 
 
-def test_registrar_medida_de_prenda(catalogo, recepcion):
+def test_registrar_medida_de_prenda(catalogo, taller):
     cliente = crear_cliente()
     medida = services.registrar_medida(
         cliente,
         "MUJER",
         {"contorno_busto": "88.5"},
-        recepcion,
+        taller,
         prenda_id=catalogo["blusa"].pk,
     )
     assert medida.valores_cm == {"contorno_busto": 88.5}
 
 
-def test_cada_toma_es_un_registro_nuevo(catalogo, recepcion):
+def test_cada_toma_es_un_registro_nuevo(catalogo, taller):
     cliente = crear_cliente()
     for valor in (88, 90):
         services.registrar_medida(
             cliente,
             "MUJER",
             {"contorno_busto": valor},
-            recepcion,
+            taller,
             prenda_id=catalogo["blusa"].pk,
         )
     assert Medida.objects.filter(cliente=cliente).count() == 2
@@ -118,52 +118,50 @@ def test_cada_toma_es_un_registro_nuevo(catalogo, recepcion):
         ({"contorno_busto": 88, "largo_total": 50}, "no corresponde"),
     ],
 )
-def test_medidas_invalidas(catalogo, recepcion, valores, mensaje):
+def test_medidas_invalidas(catalogo, taller, valores, mensaje):
     with pytest.raises(services.DatosDeMedidaInvalidos, match=mensaje):
         services.registrar_medida(
             crear_cliente(),
             "MUJER",
             valores,
-            recepcion,
+            taller,
             prenda_id=catalogo["blusa"].pk,
         )
 
 
-def test_valores_deben_ser_objeto(catalogo, recepcion):
+def test_valores_deben_ser_objeto(catalogo, taller):
     with pytest.raises(services.DatosDeMedidaInvalidos, match="objeto"):
         services.registrar_medida(
             crear_cliente(),
             "MUJER",
             ["88"],
-            recepcion,
+            taller,
             prenda_id=catalogo["blusa"].pk,
         )
 
 
-def test_categoria_inexistente(catalogo, recepcion):
+def test_categoria_inexistente(catalogo, taller):
     with pytest.raises(services.DatosDeMedidaInvalidos, match="categoría no existe"):
-        services.registrar_medida(crear_cliente(), "GIGANTE", {}, recepcion)
+        services.registrar_medida(crear_cliente(), "GIGANTE", {}, taller)
 
 
-def test_prenda_inexistente(catalogo, recepcion):
+def test_prenda_inexistente(catalogo, taller):
     with pytest.raises(services.DatosDeMedidaInvalidos, match="prenda no existe"):
-        services.registrar_medida(
-            crear_cliente(), "MUJER", {}, recepcion, prenda_id=9999
-        )
+        services.registrar_medida(crear_cliente(), "MUJER", {}, taller, prenda_id=9999)
 
 
-def test_prenda_de_otra_categoria(catalogo, recepcion):
+def test_prenda_de_otra_categoria(catalogo, taller):
     with pytest.raises(services.DatosDeMedidaInvalidos, match="no pertenece"):
         services.registrar_medida(
-            crear_cliente(), "MUJER", {}, recepcion, prenda_id=catalogo["camisa"].pk
+            crear_cliente(), "MUJER", {}, taller, prenda_id=catalogo["camisa"].pk
         )
 
 
-def test_sin_prenda_solo_para_bebe(catalogo, recepcion):
+def test_sin_prenda_solo_para_bebe(catalogo, taller):
     with pytest.raises(services.DatosDeMedidaInvalidos, match="Selecciona una prenda"):
-        services.registrar_medida(crear_cliente(), "MUJER", {}, recepcion)
+        services.registrar_medida(crear_cliente(), "MUJER", {}, taller)
     medida = services.registrar_medida(
-        crear_cliente(), "BEBE", {"largo_total": 55}, recepcion
+        crear_cliente(), "BEBE", {"largo_total": 55}, taller
     )
     assert medida.prenda is None
 
@@ -173,17 +171,17 @@ def test_listar_medidas_cliente_inexistente():
         services.listar_medidas(999)
 
 
-def test_costurera_solo_ve_medidas_de_sus_prendas(catalogo, recepcion):
+def test_costurera_solo_ve_medidas_de_sus_prendas(catalogo, taller):
     cliente = crear_cliente()
     costurera = crear_usuario("cost-medidas@fran-costuras.test", "costurera")
     services.registrar_medida(
         cliente,
         "MUJER",
         {"contorno_busto": 88},
-        recepcion,
+        taller,
         prenda_id=catalogo["blusa"].pk,
     )
-    services.registrar_medida(cliente, "BEBE", {"largo_total": 50}, recepcion)
+    services.registrar_medida(cliente, "BEBE", {"largo_total": 50}, taller)
     assert services.listar_medidas(cliente.pk, costurera).count() == 0
     crear_pedido("FC-0001", cliente, catalogo["blusa"], costurera=costurera)
     visibles = services.listar_medidas(cliente.pk, costurera)

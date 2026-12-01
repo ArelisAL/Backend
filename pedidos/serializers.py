@@ -2,7 +2,7 @@
 
 from rest_framework import serializers
 
-from .models import Pedido
+from .models import FotoPedido, Pedido, ServicioPedido
 
 
 class FiltroPedidosSerializer(serializers.Serializer):
@@ -23,7 +23,36 @@ class EditarFechaPedidoSerializer(serializers.Serializer):
 
 
 class EditarPedidoSerializer(serializers.Serializer):
-    fecha_entrega = serializers.DateField()
+    fecha_entrega = serializers.DateField(required=False)
+    descripcion = serializers.CharField(required=False, allow_blank=True)
+
+
+class SubirFotoPedidoSerializer(serializers.Serializer):
+    imagen = serializers.FileField(allow_empty_file=False)
+    nota = serializers.CharField(required=False, allow_blank=True, max_length=200)
+
+
+class FotoPedidoSerializer(serializers.ModelSerializer):
+    subida_por_nombre = serializers.CharField(
+        source="subida_por.nombre", read_only=True
+    )
+
+    class Meta:
+        model = FotoPedido
+        fields = [
+            "id",
+            "estado_pedido",
+            "nota",
+            "subida_por",
+            "subida_por_nombre",
+            "creada_en",
+        ]
+        read_only_fields = fields
+
+
+class ImagenFotoPedidoSerializer(serializers.Serializer):
+    imagen = serializers.CharField(help_text="Foto como data URL (base64).")
+    tipo = serializers.CharField()
 
 
 class EditarNotaPedidoSerializer(serializers.Serializer):
@@ -35,6 +64,9 @@ class PedidoSerializer(serializers.ModelSerializer):
     prenda_nombre = serializers.CharField(source="prenda.nombre", read_only=True)
     categoria_codigo = serializers.CharField(
         source="prenda.categoria.nombre", read_only=True
+    )
+    categoria_nombre = serializers.CharField(
+        source="prenda.categoria.get_nombre_display", read_only=True
     )
     costurera_nombre = serializers.CharField(
         source="costurera.nombre", read_only=True, allow_null=True
@@ -51,6 +83,7 @@ class PedidoSerializer(serializers.ModelSerializer):
             "prenda",
             "prenda_nombre",
             "categoria_codigo",
+            "categoria_nombre",
             "descripcion",
             "fecha_entrega",
             "estado",
@@ -58,6 +91,7 @@ class PedidoSerializer(serializers.ModelSerializer):
             "costurera_nombre",
             "nota_interna",
             "total",
+            "total_cerrado_en",
             "creado_en",
             "entregado_en",
             "medidas_ultima_toma",
@@ -75,3 +109,46 @@ class PedidoSerializer(serializers.ModelSerializer):
             "fecha": toma.fecha,
             "categoria": toma.categoria.nombre,
         }
+
+
+class PedidoCostureraSerializer(PedidoSerializer):
+    """Pedido sin datos financieros: la costurera no ve totales (AGENTS.md §13.1)."""
+
+    class Meta(PedidoSerializer.Meta):
+        fields = [campo for campo in PedidoSerializer.Meta.fields if campo != "total"]
+        read_only_fields = fields
+
+
+def serializer_pedido_para(usuario):
+    """Elige la representación del pedido según el rol de quien consulta."""
+    if getattr(usuario, "rol", None) == "costurera":
+        return PedidoCostureraSerializer
+    return PedidoSerializer
+
+
+class AgregarServicioPedidoSerializer(serializers.Serializer):
+    servicio = serializers.IntegerField(min_value=1)
+    cantidad = serializers.IntegerField(min_value=1, default=1)
+    detalle = serializers.CharField(required=False, allow_blank=True, max_length=200)
+
+
+class ServicioPedidoSerializer(serializers.ModelSerializer):
+    servicio_nombre = serializers.CharField(source="servicio.nombre", read_only=True)
+    subtotal = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ServicioPedido
+        fields = [
+            "id",
+            "servicio",
+            "servicio_nombre",
+            "cantidad",
+            "precio_unitario",
+            "subtotal",
+            "detalle",
+            "creado_en",
+        ]
+        read_only_fields = fields
+
+    def get_subtotal(self, linea) -> str:
+        return f"{linea.precio_unitario * linea.cantidad:.2f}"
