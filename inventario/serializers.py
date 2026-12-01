@@ -4,12 +4,25 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
-from .models import Tela, UsoTela
+from .models import ColorTela, Tela, UsoTela
+
+
+class ColorTelaSerializer(serializers.ModelSerializer):
+    tiene_imagen = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ColorTela
+        fields = ["id", "nombre", "tiene_imagen", "imagen_actualizada_en"]
+        read_only_fields = fields
+
+    def get_tiene_imagen(self, color) -> bool:
+        return color.imagen_actualizada_en is not None
 
 
 class TelaSerializer(serializers.ModelSerializer):
     stock_bajo = serializers.SerializerMethodField()
     tiene_imagen = serializers.SerializerMethodField()
+    colores = ColorTelaSerializer(many=True, read_only=True)
 
     class Meta:
         model = Tela
@@ -23,12 +36,14 @@ class TelaSerializer(serializers.ModelSerializer):
             "stock_minimo",
             "stock_bajo",
             "colores_disponibles",
+            "colores",
             "tiene_imagen",
             "imagen_actualizada_en",
         ]
         read_only_fields = [
             "id",
             "stock_bajo",
+            "colores",
             "tiene_imagen",
             "imagen_actualizada_en",
         ]
@@ -96,6 +111,7 @@ class TelaOpcionConsumoSerializer(serializers.ModelSerializer):
     """Datos para escoger tela: sin precio ni proveedor, con foto y colores."""
 
     tiene_imagen = serializers.SerializerMethodField()
+    colores = ColorTelaSerializer(many=True, read_only=True)
 
     class Meta:
         model = Tela
@@ -105,6 +121,7 @@ class TelaOpcionConsumoSerializer(serializers.ModelSerializer):
             "color",
             "metros_disponibles",
             "colores_disponibles",
+            "colores",
             "tiene_imagen",
             "imagen_actualizada_en",
         ]

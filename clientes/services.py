@@ -26,6 +26,14 @@ class DatosDeMedidaInvalidos(Exception):
     """La categoría, prenda o valores no coinciden con el catálogo."""
 
 
+class MedidaSinPermiso(PermissionError):
+    """Solo la costurera toma medidas (decisión de la cliente, 01/12/2026)."""
+
+
+class ClienteConPedidos(Exception):
+    """El cliente tiene pedidos y no se puede eliminar."""
+
+
 def _normalizar_contacto(valor: str | None) -> str | None:
     limpio = (valor or "").strip()
     return limpio or None
@@ -80,6 +88,55 @@ def obtener_cliente(cliente_id: int) -> Cliente:
     return cliente
 
 
+def editar_cliente(cliente: Cliente, datos: dict) -> Cliente:
+    """Corrige nombre, teléfono o correo; mantiene la regla de no duplicados."""
+    if "nombre" in datos:
+        nombre = (datos["nombre"] or "").strip()
+        if not nombre:
+            raise DatosClienteInvalidos("El nombre del cliente es obligatorio.")
+        cliente.nombre = nombre
+    if "telefono" in datos:
+        cliente.telefono = _normalizar_contacto(datos["telefono"])
+    if "correo" in datos:
+        correo = _normalizar_contacto(datos["correo"])
+        cliente.correo = correo.lower() if correo else None
+
+    otros = Cliente.objects.exclude(pk=cliente.pk)
+    if cliente.telefono and otros.filter(telefono=cliente.telefono).exists():
+        raise ClienteDuplicado("Cliente ya registrado")
+    if cliente.correo and otros.filter(correo__iexact=cliente.correo).exists():
+        raise ClienteDuplicado("Cliente ya registrado")
+    try:
+        with transaction.atomic():
+            cliente.save(update_fields=["nombre", "telefono", "correo"])
+    except IntegrityError as exc:
+        raise ClienteDuplicado("Cliente ya registrado") from exc
+    return cliente
+
+
+def eliminar_cliente(cliente: Cliente) -> None:
+    """Borra un cliente sin pedidos (AGENTS.md §5).
+
+    Con pedidos activos no se puede eliminar; con pedidos entregados tampoco,
+    porque los pedidos entregados y su historial no se borran (§4.1.5).
+    Sus tomas de medidas se borran con él.
+    """
+    from pedidos import services as pedidos_services
+
+    activos, entregados = pedidos_services.contar_pedidos_de_cliente(cliente.pk)
+    if activos:
+        raise ClienteConPedidos(
+            "No se puede eliminar: el cliente tiene pedidos activos."
+        )
+    if entregados:
+        raise ClienteConPedidos(
+            "No se puede eliminar: el cliente tiene pedidos entregados en su historial."
+        )
+    with transaction.atomic():
+        cliente.medidas.all().delete()
+        cliente.delete()
+
+
 def listar_medidas(cliente_id: int, costurera=None):
     if not Cliente.objects.filter(pk=cliente_id).exists():
         raise ClienteNoEncontrado
@@ -130,6 +187,8 @@ def registrar_medida(
     tomada_por,
     prenda_id: int | None = None,
 ) -> Medida:
+    if getattr(tomada_por, "rol", None) != "costurera":
+        raise MedidaSinPermiso("Solo la costurera puede tomar las medidas.")
     categoria = catalogo_services.obtener_categoria(categoria_codigo)
     if categoria is None:
         raise DatosDeMedidaInvalidos("La categoría no existe en el catálogo.")

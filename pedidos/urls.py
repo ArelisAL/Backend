@@ -30,6 +30,16 @@ urlpatterns = [
         name="pedido_cerrar_total",
     ),
     path(
+        "pedidos/<str:codigo>/fotos/",
+        views.PedidoFotosView.as_view(),
+        name="pedido_fotos",
+    ),
+    path(
+        "pedidos/<str:codigo>/fotos/<int:foto_id>/",
+        views.PedidoFotoDetalleView.as_view(),
+        name="pedido_foto_detalle",
+    ),
+    path(
         "pedidos/<str:codigo>/",
         views.PedidoDetailView.as_view(),
         name="pedido_detail",

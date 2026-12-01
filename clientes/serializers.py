@@ -18,6 +18,14 @@ class CrearClienteSerializer(serializers.Serializer):
     correo = serializers.EmailField(required=False, allow_blank=True)
 
 
+class EditarClienteSerializer(serializers.Serializer):
+    nombre = serializers.CharField(max_length=200, required=False)
+    telefono = serializers.CharField(
+        max_length=30, required=False, allow_blank=True, allow_null=True
+    )
+    correo = serializers.EmailField(required=False, allow_blank=True, allow_null=True)
+
+
 class FiltroClientesSerializer(serializers.Serializer):
     q = serializers.CharField(required=False, allow_blank=True, max_length=200)
 

@@ -78,6 +78,7 @@ def test_recepcion_registra_sin_descontar_y_admin_confirma_atomicamente(
         "color": "Lila",
         "metros_disponibles": "10.00",
         "colores_disponibles": [],
+        "colores": [],
         "tiene_imagen": False,
         "imagen_actualizada_en": None,
     }

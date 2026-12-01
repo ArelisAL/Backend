@@ -6,12 +6,33 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import services
-from .permissions import EsAdministradora
-from .serializers import AsignacionResponseSerializer, AsignarCostureraSerializer
+from .permissions import PuedeAsignar
+from .serializers import (
+    AsignacionResponseSerializer,
+    AsignarCostureraSerializer,
+    CostureraDisponibleSerializer,
+)
+
+
+class CosturerasDisponiblesView(APIView):
+    """Costureras activas para el selector de asignación (admin y recepción)."""
+
+    permission_classes = [PuedeAsignar]
+
+    @extend_schema(
+        responses={
+            200: CostureraDisponibleSerializer(many=True),
+            401: OpenApiResponse(description="Token JWT inválido o ausente"),
+            403: OpenApiResponse(description="Solo administradora o recepcionista"),
+        }
+    )
+    def get(self, request, *args, **kwargs):
+        costureras = services.costureras_disponibles()
+        return Response(CostureraDisponibleSerializer(costureras, many=True).data)
 
 
 class AsignacionPedidoView(APIView):
-    permission_classes = [EsAdministradora]
+    permission_classes = [PuedeAsignar]
 
     @extend_schema(
         request=AsignarCostureraSerializer,
@@ -19,7 +40,7 @@ class AsignacionPedidoView(APIView):
             200: AsignacionResponseSerializer,
             400: OpenApiResponse(description="Pedido o costurera inválidos"),
             401: OpenApiResponse(description="Token JWT inválido o ausente"),
-            403: OpenApiResponse(description="Solo administradora"),
+            403: OpenApiResponse(description="Solo administradora o recepcionista"),
         },
     )
     def post(self, request, codigo: str, *args, **kwargs):
