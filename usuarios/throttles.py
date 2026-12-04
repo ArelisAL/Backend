@@ -38,3 +38,21 @@ class LoginPorIPThrottle(SimpleRateThrottle):
     def get_cache_key(self, request, view):
         ident = f"ip:{self.get_ident(request)}"
         return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
+class RecuperacionPorCorreoThrottle(LoginPorUsuarioThrottle):
+    """Máximo 3 solicitudes de recuperación por hora para un mismo correo."""
+
+    scope = "recuperacion_por_correo"
+
+
+class RecuperacionPorIPThrottle(LoginPorIPThrottle):
+    """Máximo 5 solicitudes de recuperación por hora desde una misma IP."""
+
+    scope = "recuperacion_por_ip"
+
+
+class RestablecerPorIPThrottle(LoginPorIPThrottle):
+    """Máximo 10 intentos por hora de usar un enlace de recuperación por IP."""
+
+    scope = "restablecer_por_ip"
