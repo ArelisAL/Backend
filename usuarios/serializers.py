@@ -87,3 +87,29 @@ class EditarUsuarioSerializer(serializers.Serializer):
     nombre = serializers.CharField(max_length=100, required=False)
     email = serializers.EmailField(required=False)
     rol = serializers.ChoiceField(choices=ROL_CHOICES, required=False)
+
+
+class SolicitarRecuperacionSerializer(serializers.Serializer):
+    """Formato de POST /api/v1/auth/recuperar-contrasena/."""
+
+    email = serializers.EmailField()
+
+
+class RestablecerConEnlaceSerializer(serializers.Serializer):
+    """Formato de POST /api/v1/auth/restablecer-contrasena/ (uid y token del enlace)."""
+
+    uid = serializers.CharField(max_length=64)
+    token = serializers.CharField(max_length=128)
+    nueva_contrasena = serializers.CharField(write_only=True)
+
+
+class RestablecerPorAdministradoraSerializer(serializers.Serializer):
+    """Formato de POST /api/v1/usuarios/{id}/restablecer-contrasena/."""
+
+    password_temporal = serializers.CharField(write_only=True)
+
+
+class MensajeSerializer(serializers.Serializer):
+    """Respuesta con un mensaje para mostrar a la usuaria."""
+
+    detalle = serializers.CharField()

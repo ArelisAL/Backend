@@ -24,7 +24,22 @@ urlpatterns = [
         views.CambiarContrasenaView.as_view(),
         name="auth_cambiar_contrasena_legacy",
     ),
+    path(
+        "auth/recuperar-contrasena/",
+        views.SolicitarRecuperacionView.as_view(),
+        name="auth_recuperar_contrasena",
+    ),
+    path(
+        "auth/restablecer-contrasena/",
+        views.RestablecerConEnlaceView.as_view(),
+        name="auth_restablecer_contrasena",
+    ),
     path("usuarios/", views.UsuarioListView.as_view(), name="usuario_list"),
+    path(
+        "usuarios/<int:pk>/restablecer-contrasena/",
+        views.RestablecerPorAdministradoraView.as_view(),
+        name="usuario_restablecer_contrasena",
+    ),
     path(
         "usuarios/<int:pk>/",
         views.UsuarioDetailView.as_view(),
