@@ -12,11 +12,16 @@ Referencias:
 """
 
 import logging
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib.auth import password_validation
+from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError as ValidationErrorDjango
 from django.db import IntegrityError, transaction
+from django.utils.encoding import force_bytes, force_str
+from django.utils.html import escape
+from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from google.auth.exceptions import TransportError
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
@@ -27,7 +32,8 @@ from rest_framework_simplejwt.token_blacklist.models import (
 )
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .models import ROL_ADMINISTRADORA, Usuario
+from . import correo
+from .models import ROL_ADMINISTRADORA, ROL_COSTURERA, ROL_RECEPCIONISTA, Usuario
 
 logger = logging.getLogger("usuarios")
 
@@ -341,4 +347,130 @@ def desactivar_usuario(usuario: Usuario) -> Usuario:
 
 def obtener_usuario_actual(usuario: Usuario) -> Usuario:
     """Devuelve el usuario autenticado (auth/yo/; 2.2)."""
+    return usuario
+
+
+# --- Recuperación y restablecimiento de contraseña ---------------------------
+
+
+class EnlaceInvalido(Exception):
+    """Enlace de recuperación inválido, vencido o ya usado (400)."""
+
+
+class RestablecimientoNoPermitido(Exception):
+    """La administradora solo restablece a recepcionistas y costureras (403)."""
+
+
+ROLES_RESTABLECIBLES_POR_ADMIN = (ROL_RECEPCIONISTA, ROL_COSTURERA)
+
+
+def _contenido_correo_recuperacion(usuario: Usuario, enlace: str) -> tuple[str, str]:
+    minutos = max(1, settings.PASSWORD_RESET_TIMEOUT // 60)
+    nombre = escape(usuario.nombre or "")
+    enlace_html = escape(enlace)
+    html = (
+        '<div style="font-family:Arial,sans-serif;color:#45405A;max-width:520px">'
+        '<h2 style="color:#7250B5">Fran-Costuras</h2>'
+        f"<p>Hola {nombre}:</p>"
+        "<p>Recibimos una solicitud para restablecer la contraseña de tu cuenta "
+        "de administración.</p>"
+        f'<p><a href="{enlace_html}" style="display:inline-block;padding:12px 20px;'
+        'background:#7250B5;color:#FFFFFF;border-radius:8px;text-decoration:none">'
+        "Crear una contraseña nueva</a></p>"
+        f"<p>El enlace vence en {minutos} minutos y solo se puede usar una vez.</p>"
+        "<p>Si no fuiste tú, ignora este correo: tu contraseña no cambiará.</p>"
+        "</div>"
+    )
+    texto = (
+        f"Hola {usuario.nombre}:\n\n"
+        "Recibimos una solicitud para restablecer la contraseña de tu cuenta de "
+        "administración de Fran-Costuras.\n\n"
+        f"Abre este enlace para crear una contraseña nueva:\n{enlace}\n\n"
+        f"El enlace vence en {minutos} minutos y solo se puede usar una vez.\n"
+        "Si no fuiste tú, ignora este correo: tu contraseña no cambiará.\n"
+    )
+    return html, texto
+
+
+def solicitar_recuperacion_contrasena(email: str | None) -> None:
+    """Envía el enlace de recuperación SOLO si el correo es de una administradora
+    activa. Nunca indica al cliente si el correo existe (la vista responde igual).
+
+    El token es el de Django (``default_token_generator``): firmado con
+    SECRET_KEY, vence en PASSWORD_RESET_TIMEOUT y deja de servir apenas cambia
+    la contraseña (un solo uso). No se guarda en la base ni en los logs.
+    """
+    usuario = _buscar_usuario(email or "")
+    if usuario is None or not usuario.activo or usuario.rol != ROL_ADMINISTRADORA:
+        logger.info("Recuperación de contraseña solicitada para cuenta no apta")
+        return
+    uid = urlsafe_base64_encode(force_bytes(usuario.pk))
+    token = default_token_generator.make_token(usuario)
+    enlace = f"{settings.URL_RESTABLECER_CONTRASENA}?{urlencode({'uid': uid, 'token': token})}"
+    html, texto = _contenido_correo_recuperacion(usuario, enlace)
+    enviado = correo.enviar_correo(
+        usuario.email, "Restablece tu contraseña · Fran-Costuras", html, texto
+    )
+    logger.info(
+        "Recuperación de contraseña: correo %s",
+        "enviado" if enviado else "no enviado",
+    )
+
+
+def restablecer_contrasena_con_enlace(
+    uid: str | None, token: str | None, nueva_contrasena: str | None
+) -> None:
+    """Fija la contraseña nueva con el enlace del correo (solo administradora).
+
+    - uid/token inválidos, vencidos o ya usados → EnlaceInvalido (400).
+    - Contraseña nueva según SEG-03 → DatosInvalidos (400).
+    - Invalida todas las sesiones anteriores de la cuenta.
+    """
+    try:
+        usuario_id = force_str(urlsafe_base64_decode(uid or ""))
+        usuario = Usuario.objects.filter(pk=int(usuario_id)).first()
+    except (TypeError, ValueError, OverflowError):
+        usuario = None
+    if (
+        usuario is None
+        or not usuario.activo
+        or usuario.rol != ROL_ADMINISTRADORA
+        or not default_token_generator.check_token(usuario, token or "")
+    ):
+        logger.info("Restablecimiento rechazado: enlace inválido o vencido")
+        raise EnlaceInvalido("El enlace no es válido o ya venció. Solicita uno nuevo.")
+    _validar_contrasena_nueva(usuario, nueva_contrasena)
+    with transaction.atomic():
+        usuario.set_password(nueva_contrasena)
+        usuario.debe_cambiar_contraseña = False
+        usuario.save(update_fields=["password", "debe_cambiar_contraseña"])
+        _invalidar_refresh_del_usuario(usuario)
+    logger.info("Contraseña restablecida con enlace de recuperación")
+
+
+def restablecer_contrasena_por_administradora(
+    usuario: Usuario, password_temporal: str | None, actor: Usuario
+) -> Usuario:
+    """La administradora asigna una contraseña temporal a recepción o costura.
+
+    - Solo cuentas con rol recepcionista o costurera → RestablecimientoNoPermitido.
+    - La contraseña temporal cumple SEG-03 → DatosInvalidos (400).
+    - La cuenta queda con debe_cambiar_contraseña=True y se cierran sus sesiones.
+    - La contraseña nunca se devuelve ni se registra.
+    """
+    if actor.rol != ROL_ADMINISTRADORA:
+        raise RestablecimientoNoPermitido(
+            "Solo la administradora puede restablecer contraseñas"
+        )
+    if usuario.pk == actor.pk or usuario.rol not in ROLES_RESTABLECIBLES_POR_ADMIN:
+        raise RestablecimientoNoPermitido(
+            "Solo puedes restablecer la contraseña de recepcionistas y costureras"
+        )
+    _validar_contrasena_nueva(usuario, password_temporal)
+    with transaction.atomic():
+        usuario.set_password(password_temporal)
+        usuario.debe_cambiar_contraseña = True
+        usuario.save(update_fields=["password", "debe_cambiar_contraseña"])
+        _invalidar_refresh_del_usuario(usuario)
+    logger.info("Contraseña temporal asignada por la administradora")
     return usuario

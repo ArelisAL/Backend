@@ -58,6 +58,24 @@ if not SECRET_KEY:
 ALLOWED_HOSTS = _env_list("DJANGO_ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
 GOOGLE_OAUTH_CLIENT_ID = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip()
 
+# --- Recuperación de contraseña de la administradora (correo con Resend) -----
+# La clave de Resend es secreta: solo por variable de entorno (AGENTS.md §10.1).
+# Sin RESEND_API_KEY no se envía ningún correo (la API responde igual, sin
+# revelar si el correo existe).
+RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "").strip()
+# Remitente: debe ser de un dominio verificado en Resend. «onboarding@resend.dev»
+# solo entrega al correo dueño de la cuenta de Resend.
+CORREO_REMITENTE = os.environ.get(
+    "CORREO_REMITENTE", "Fran-Costuras <onboarding@resend.dev>"
+).strip()
+# Página de AdminWeb que recibe el enlace (uid y token van como parámetros).
+URL_RESTABLECER_CONTRASENA = os.environ.get(
+    "URL_RESTABLECER_CONTRASENA",
+    "https://fran-costuras-adminweb.vercel.app/restablecer-contrasena",
+).strip()
+# Vigencia del enlace (segundos). Lo usa el generador de tokens de Django.
+PASSWORD_RESET_TIMEOUT = _env_int("PASSWORD_RESET_TIMEOUT", default=30 * 60)
+
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
@@ -182,6 +200,10 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "login_por_usuario": "5/min",
         "login_por_ip": "5/min",
+        # Recuperación de contraseña de la administradora (enlace por correo).
+        "recuperacion_por_correo": "3/hour",
+        "recuperacion_por_ip": "5/hour",
+        "restablecer_por_ip": "10/hour",
     },
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 20,

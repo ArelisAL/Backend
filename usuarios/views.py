@@ -33,10 +33,20 @@ from .serializers import (
     LoginResponseSerializer,
     LoginSerializer,
     LogoutSerializer,
+    MensajeSerializer,
     RefreshSerializer,
+    RestablecerConEnlaceSerializer,
+    RestablecerPorAdministradoraSerializer,
+    SolicitarRecuperacionSerializer,
     UsuarioSerializer,
 )
-from .throttles import LoginPorIPThrottle, LoginPorUsuarioThrottle
+from .throttles import (
+    LoginPorIPThrottle,
+    LoginPorUsuarioThrottle,
+    RecuperacionPorCorreoThrottle,
+    RecuperacionPorIPThrottle,
+    RestablecerPorIPThrottle,
+)
 
 # --- Respuestas de error documentadas (OpenAPI) -----------------------------
 
@@ -413,3 +423,117 @@ class UsuarioDetailView(APIView):
         except services.UsuarioYaInactivo as exc:
             return _error("usuario_inactivo", exc, status.HTTP_409_CONFLICT)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# --- Recuperación y restablecimiento de contraseña --------------------------
+
+MENSAJE_RECUPERACION = (
+    "Si el correo pertenece a la cuenta de administración, recibirás un enlace "
+    "para crear una contraseña nueva. Revisa también la carpeta de spam."
+)
+
+
+class SolicitarRecuperacionView(APIView):
+    """POST /api/v1/auth/recuperar-contrasena/ — enlace por correo (solo administradora).
+
+    Responde siempre lo mismo (202) exista o no el correo, para no revelarlo.
+    """
+
+    authentication_classes = []
+    permission_classes = []
+    throttle_classes = [RecuperacionPorCorreoThrottle, RecuperacionPorIPThrottle]
+
+    @extend_schema(
+        request=SolicitarRecuperacionSerializer,
+        responses={
+            202: MensajeSerializer,
+            400: ERROR_400,
+            429: _doc_error(
+                "Demasiadas solicitudes de recuperación",
+                "throttled",
+                "Solicitud fue regulada (throttled).",
+            ),
+        },
+    )
+    def post(self, request, *args, **kwargs):
+        serializer = SolicitarRecuperacionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        services.solicitar_recuperacion_contrasena(serializer.validated_data["email"])
+        return Response(
+            {"detalle": MENSAJE_RECUPERACION}, status=status.HTTP_202_ACCEPTED
+        )
+
+
+class RestablecerConEnlaceView(APIView):
+    """POST /api/v1/auth/restablecer-contrasena/ — usa el enlace del correo."""
+
+    authentication_classes = []
+    permission_classes = []
+    throttle_classes = [RestablecerPorIPThrottle]
+
+    @extend_schema(
+        request=RestablecerConEnlaceSerializer,
+        responses={
+            200: MensajeSerializer,
+            400: _doc_error(
+                "Enlace inválido, vencido o ya usado, o contraseña no válida",
+                "enlace_invalido",
+                "El enlace no es válido o ya venció. Solicita uno nuevo.",
+            ),
+            429: ERROR_429,
+        },
+    )
+    def post(self, request, *args, **kwargs):
+        serializer = RestablecerConEnlaceSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            services.restablecer_contrasena_con_enlace(**serializer.validated_data)
+        except services.EnlaceInvalido as exc:
+            return _error("enlace_invalido", exc, status.HTTP_400_BAD_REQUEST)
+        except services.DatosInvalidos as exc:
+            return _error("datos_invalidos", exc, status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {"detalle": "Tu contraseña se actualizó. Ya puedes iniciar sesión."}
+        )
+
+
+class RestablecerPorAdministradoraView(APIView):
+    """POST /api/v1/usuarios/{id}/restablecer-contrasena/ — solo administradora.
+
+    Asigna una contraseña temporal a una recepcionista o costurera; la cuenta
+    deberá cambiarla en su próximo ingreso. La contraseña no se devuelve.
+    """
+
+    permission_classes = [IsAuthenticated, EsAdministradora]
+
+    @extend_schema(
+        request=RestablecerPorAdministradoraSerializer,
+        responses={
+            200: UsuarioSerializer,
+            400: ERROR_400,
+            401: ERROR_401,
+            403: _doc_error(
+                "Sin permiso o la cuenta no es de recepción ni de costura",
+                "restablecimiento_no_permitido",
+                "Solo puedes restablecer la contraseña de recepcionistas y costureras",
+            ),
+            404: ERROR_404,
+        },
+    )
+    def post(self, request, pk, *args, **kwargs):
+        usuario = get_object_or_404(services.listar_usuarios(), pk=pk)
+        serializer = RestablecerPorAdministradoraSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            usuario = services.restablecer_contrasena_por_administradora(
+                usuario,
+                serializer.validated_data["password_temporal"],
+                actor=request.user,
+            )
+        except services.RestablecimientoNoPermitido as exc:
+            return _error(
+                "restablecimiento_no_permitido", exc, status.HTTP_403_FORBIDDEN
+            )
+        except services.DatosInvalidos as exc:
+            return _error("datos_invalidos", exc, status.HTTP_400_BAD_REQUEST)
+        return Response(UsuarioSerializer(usuario).data)
