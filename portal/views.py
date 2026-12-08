@@ -21,6 +21,7 @@ from .serializers import (
     ComprobanteSerializer,
     CotizacionSerializer,
     CrearSolicitudSerializer,
+    DarAccesoPortalSerializer,
     EstadoCuentaSerializer,
     FiltroSolicitudesSerializer,
     FotoPortalSerializer,
@@ -311,7 +312,7 @@ class MiFotoSolicitudView(VistaCliente):
 
 
 class AccesoPortalView(APIView):
-    """Crear o reenviar la invitación al portal, consultarla o quitarla."""
+    """Dar acceso al portal (Google o contraseña temporal), restablecer o quitar."""
 
     permission_classes = [EsRecepcionOAdministradora]
 
@@ -327,25 +328,35 @@ class AccesoPortalView(APIView):
         return Response(AccesoPortalSerializer(services.estado_acceso(cliente)).data)
 
     @extend_schema(
-        request=None,
+        request=DarAccesoPortalSerializer,
         responses={
             200: AccesoPortalSerializer,
-            400: OpenApiResponse(description="El cliente no tiene correo"),
+            400: OpenApiResponse(
+                description="Sin correo o contraseña temporal no válida"
+            ),
             404: R404,
             409: OpenApiResponse(description="El correo ya lo usa otra cuenta"),
         },
+        description=(
+            "Crea o reactiva la cuenta del portal sin enviar correo: el cliente "
+            "entra con Google usando el correo de su ficha. Con "
+            "password_temporal, además fija una contraseña temporal (o la "
+            "restablece) que el cliente debe cambiar en su primer ingreso."
+        ),
     )
     def post(self, request, cliente_id: int):
+        entrada = DarAccesoPortalSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
         try:
             cliente = self._cliente(cliente_id)
-            estado, enviado = services.dar_acceso_portal(cliente)
+            estado = services.dar_acceso_portal(
+                cliente, entrada.validated_data.get("password_temporal") or None
+            )
         except clientes_services.ClienteNoEncontrado:
             return _error("no_encontrado", "El cliente no existe.", 404)
         except ERRORES as exc:
             return _respuesta_de_error(exc)
-        return Response(
-            AccesoPortalSerializer({**estado, "correo_enviado": enviado}).data
-        )
+        return Response(AccesoPortalSerializer(estado).data)
 
     @extend_schema(responses={200: AccesoPortalSerializer, 404: R404, 409: R404})
     def delete(self, request, cliente_id: int):

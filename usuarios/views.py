@@ -34,6 +34,7 @@ from .serializers import (
     LoginSerializer,
     LogoutSerializer,
     MensajeSerializer,
+    RecuperarConGoogleSerializer,
     RefreshSerializer,
     RestablecerConEnlaceSerializer,
     RestablecerPorAdministradoraSerializer,
@@ -161,6 +162,64 @@ class LoginGoogleView(APIView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         return Response(tokens, status=status.HTTP_200_OK)
+
+
+class RecuperarConGoogleView(APIView):
+    """POST /api/v1/auth/google/recuperar-contrasena/ — nueva contraseña con Google.
+
+    El cliente (o la administradora) demuestra con Google que es dueño del
+    correo de su cuenta y crea una contraseña nueva, sin correo de recuperación.
+    """
+
+    authentication_classes = []
+    permission_classes = []
+    throttle_classes = [LoginPorIPThrottle]
+
+    @extend_schema(
+        request=RecuperarConGoogleSerializer,
+        responses={
+            200: MensajeSerializer,
+            400: ERROR_400,
+            401: _doc_error(
+                "Credencial Google inválida o cuenta no habilitada",
+                "credenciales_invalidas",
+                "Credenciales inválidas",
+            ),
+            403: _doc_error(
+                "La cuenta no puede recuperar su contraseña por sí misma",
+                "sin_permiso",
+                "Pide a la administradora que restablezca tu contraseña",
+            ),
+            429: ERROR_429,
+            503: _doc_error(
+                "Verificación de Google no configurada o temporalmente indisponible",
+                "proveedor_no_disponible",
+                "El acceso con Google no está disponible temporalmente",
+            ),
+        },
+    )
+    def post(self, request, *args, **kwargs):
+        serializer = RecuperarConGoogleSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            services.recuperar_contrasena_con_google(**serializer.validated_data)
+        except services.CredencialesInvalidas as exc:
+            return _error("credenciales_invalidas", exc, status.HTTP_401_UNAUTHORIZED)
+        except services.RestablecimientoNoPermitido as exc:
+            return _error("sin_permiso", exc, status.HTTP_403_FORBIDDEN)
+        except services.DatosInvalidos as exc:
+            return _error("datos_invalidos", exc, status.HTTP_400_BAD_REQUEST)
+        except services.ProveedorGoogleNoDisponible:
+            return Response(
+                {
+                    "error": "proveedor_no_disponible",
+                    "detalle": "El acceso con Google no está disponible temporalmente",
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response(
+            {"detalle": "Tu contraseña se actualizó. Ya puedes iniciar sesión."}
+        )
 
 
 class RefreshView(APIView):

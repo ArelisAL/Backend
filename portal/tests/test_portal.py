@@ -9,12 +9,9 @@ from decimal import Decimal
 from unittest import mock
 
 import pytest
-from django.contrib.auth.tokens import default_token_generator
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import URLPattern, URLResolver, get_resolver
 from django.utils import timezone
-from django.utils.encoding import force_bytes
-from django.utils.http import urlsafe_base64_encode
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from clientes.models import Medida
@@ -507,62 +504,150 @@ def test_costurera_no_revisa_solicitudes(datos):
     assert api.post(ruta, {"decision": "APROBADA"}, format="json").status_code == 403
 
 
-# --- Acceso al portal, invitación y recuperación ----------------------------
+# --- Acceso al portal con contraseña temporal y recuperación ----------------
+
+TEMPORAL = "Hilo-Temporal-2026"
 
 
-def test_recepcion_da_acceso_y_el_cliente_crea_su_contrasena(datos):
+def _login(email, password):
+    return ClientSeguro().post(
+        "/api/v1/auth/login/", {"email": email, "password": password}, format="json"
+    )
+
+
+def test_recepcion_da_acceso_con_contrasena_temporal_sin_correo(datos):
     nueva = crear_cliente("Carla Ficticia", correo="carla.ficticia@correo.test")
     with mock.patch(CORREO, return_value=True) as enviar:
         respuesta = _api(datos["recep"]).post(
-            f"/api/v1/clientes/{nueva.id}/acceso-portal/"
+            f"/api/v1/clientes/{nueva.id}/acceso-portal/",
+            {"password_temporal": TEMPORAL},
+            format="json",
         )
-    assert respuesta.status_code == 200
+    assert respuesta.status_code == 200, respuesta.json()
     assert respuesta.json() == {
         "tiene_acceso": True,
         "correo": "carla.ficticia@correo.test",
-        "contrasena_creada": False,
-        "correo_enviado": True,
+        "tiene_contrasena": True,
+        "debe_cambiar_contrasena": True,
     }
+    enviar.assert_not_called()
+    assert TEMPORAL not in str(respuesta.json())
     nueva.refresh_from_db()
     cuenta = nueva.usuario
-    assert cuenta.rol == "cliente" and not cuenta.has_usable_password()
-    texto = enviar.call_args.args[3]
-    assert "/portal/restablecer-contrasena?" in texto
+    assert cuenta.rol == "cliente" and cuenta.debe_cambiar_contraseña is True
 
-    uid = urlsafe_base64_encode(force_bytes(cuenta.pk))
-    token = default_token_generator.make_token(cuenta)
-    restablecer = ClientSeguro().post(
-        "/api/v1/auth/restablecer-contrasena/",
-        {"uid": uid, "token": token, "nueva_contrasena": "Aguja-Rosa-2026"},
-        format="json",
-    )
-    assert restablecer.status_code == 200, restablecer.json()
-    login = ClientSeguro().post(
-        "/api/v1/auth/login/",
-        {"email": "carla.ficticia@correo.test", "password": "Aguja-Rosa-2026"},
-        format="json",
-    )
+    login = _login("carla.ficticia@correo.test", TEMPORAL)
     assert login.status_code == 200
+    acceso = login.json()["access"]
+    api = ClientSeguro()
+    api.credentials(HTTP_AUTHORIZATION=f"Bearer {acceso}")
+    # Hasta cambiar la contraseña temporal, el portal está bloqueado.
+    bloqueado = api.get("/api/v1/portal/pedidos/")
+    assert bloqueado.status_code == 403
+    assert bloqueado.json()["error"] == "cambio_contraseña_requerido"
+    cambio = api.post(
+        "/api/v1/auth/cambiar-contrasena/",
+        {"contrasena_actual": TEMPORAL, "nueva_contrasena": "Aguja-Rosa-2026"},
+        format="json",
+    )
+    assert cambio.status_code == 200, cambio.json()
+    api.credentials(HTTP_AUTHORIZATION=f"Bearer {cambio.json()['access']}")
+    assert api.get("/api/v1/portal/pedidos/").status_code == 200
+    estado = _api(datos["recep"]).get(f"/api/v1/clientes/{nueva.id}/acceso-portal/")
+    assert estado.json()["debe_cambiar_contrasena"] is False
+
+
+def test_dar_acceso_sin_contrasena_para_entrar_con_google(datos, settings):
+    settings.GOOGLE_OAUTH_CLIENT_ID = "fran-web-client-id"
+    nueva = crear_cliente("Elsa Ficticia", correo="elsa.ficticia@gmail.test")
+    with mock.patch(CORREO, return_value=True) as enviar:
+        respuesta = _api(datos["recep"]).post(
+            f"/api/v1/clientes/{nueva.id}/acceso-portal/", {}, format="json"
+        )
+    assert respuesta.status_code == 200, respuesta.json()
+    assert respuesta.json() == {
+        "tiene_acceso": True,
+        "correo": "elsa.ficticia@gmail.test",
+        "tiene_contrasena": False,
+        "debe_cambiar_contrasena": False,
+    }
+    enviar.assert_not_called()
+    google = {"email": "elsa.ficticia@gmail.test", "email_verified": True}
+    with mock.patch(
+        "usuarios.services.id_token.verify_oauth2_token", return_value=google
+    ):
+        login = ClientSeguro().post(
+            "/api/v1/auth/google/", {"credential": "token-ficticio"}, format="json"
+        )
+        assert login.status_code == 200
+        api = ClientSeguro()
+        api.credentials(HTTP_AUTHORIZATION=f"Bearer {login.json()['access']}")
+        assert api.get("/api/v1/portal/pedidos/").status_code == 200
+        # «Recuperar» con Google: crea su contraseña sin correo de Resend.
+        recuperar = ClientSeguro().post(
+            "/api/v1/auth/google/recuperar-contrasena/",
+            {"credential": "token-ficticio", "nueva_contrasena": "Aguja-Rosa-2026"},
+            format="json",
+        )
+    assert recuperar.status_code == 200, recuperar.json()
+    assert _login("elsa.ficticia@gmail.test", "Aguja-Rosa-2026").status_code == 200
+
+
+def test_restablecer_contrasena_temporal_del_cliente(datos):
+    cuenta = datos["cuenta_a"]
+    sesion = RefreshToken.for_user(cuenta)
+    respuesta = _api(datos["admin"]).post(
+        f"/api/v1/clientes/{datos['ana'].id}/acceso-portal/",
+        {"password_temporal": TEMPORAL},
+        format="json",
+    )
+    assert respuesta.status_code == 200, respuesta.json()
+    assert respuesta.json()["debe_cambiar_contrasena"] is True
+    cuenta.refresh_from_db()
+    assert cuenta.check_password(TEMPORAL) and cuenta.debe_cambiar_contraseña
+    # Las sesiones abiertas del cliente se cierran.
+    refresco = ClientSeguro().post(
+        "/api/v1/auth/refresh/", {"refresh": str(sesion)}, format="json"
+    )
+    assert refresco.status_code == 401
+
+
+def test_volver_a_dar_acceso_reactiva_la_cuenta(datos):
+    recep = _api(datos["recep"])
+    ruta = f"/api/v1/clientes/{datos['ana'].id}/acceso-portal/"
+    assert recep.delete(ruta).json()["tiene_acceso"] is False
+    respuesta = recep.post(ruta, {"password_temporal": TEMPORAL}, format="json")
+    assert respuesta.status_code == 200
+    assert respuesta.json()["tiene_acceso"] is True
+    cuenta = datos["cuenta_a"]
+    cuenta.refresh_from_db()
+    assert cuenta.activo and cuenta.check_password(TEMPORAL)
 
 
 def test_acceso_portal_reglas(datos):
     sin_correo = crear_cliente("Sin Correo", telefono="0990000099")
     recep = _api(datos["recep"])
-    with mock.patch(CORREO, return_value=True):
-        assert (
-            recep.post(f"/api/v1/clientes/{sin_correo.id}/acceso-portal/").status_code
-            == 400
-        )
-        choca = crear_cliente("Choca", correo="recep-portal@fran-costuras.test")
-        assert (
-            recep.post(f"/api/v1/clientes/{choca.id}/acceso-portal/").status_code == 409
-        )
+    cuerpo = {"password_temporal": TEMPORAL}
+    ruta_sin_correo = f"/api/v1/clientes/{sin_correo.id}/acceso-portal/"
+    assert recep.post(ruta_sin_correo, cuerpo, format="json").status_code == 400
+    choca = crear_cliente("Choca", correo="recep-portal@fran-costuras.test")
     assert (
-        _api(datos["costurera"])
-        .post(f"/api/v1/clientes/{sin_correo.id}/acceso-portal/")
-        .status_code
-        == 403
+        recep.post(
+            f"/api/v1/clientes/{choca.id}/acceso-portal/", cuerpo, format="json"
+        ).status_code
+        == 409
     )
+    nueva = crear_cliente("Dora Ficticia", correo="dora.ficticia@correo.test")
+    ruta = f"/api/v1/clientes/{nueva.id}/acceso-portal/"
+    # Con una contraseña temporal débil: 400 y no se crea la cuenta.
+    corta = recep.post(ruta, {"password_temporal": "corta"}, format="json")
+    assert corta.status_code == 400
+    assert corta.json()["error"] == "datos_invalidos"
+    nueva.refresh_from_db()
+    assert nueva.usuario is None
+    assert _api(datos["costurera"]).post(ruta, cuerpo, format="json").status_code == 403
+    assert _api(datos["cuenta_b"]).post(ruta, cuerpo, format="json").status_code == 403
+    assert ClientSeguro().post(ruta, cuerpo, format="json").status_code == 401
     quitar = recep.delete(f"/api/v1/clientes/{datos['ana'].id}/acceso-portal/")
     assert quitar.status_code == 200 and quitar.json()["tiene_acceso"] is False
     datos["cuenta_a"].refresh_from_db()

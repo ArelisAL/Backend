@@ -61,35 +61,44 @@ def estado_acceso(cliente) -> dict:
     return {
         "tiene_acceso": bool(usuario and usuario.activo),
         "correo": usuario.email if usuario else cliente.correo,
-        "contrasena_creada": bool(usuario and usuario.has_usable_password()),
+        "tiene_contrasena": bool(usuario and usuario.has_usable_password()),
+        "debe_cambiar_contrasena": bool(
+            usuario and usuario.activo and usuario.debe_cambiar_contraseña
+        ),
     }
 
 
-def dar_acceso_portal(cliente) -> tuple[dict, bool]:
-    """Crea (o reactiva) la cuenta del cliente y le envía la invitación.
+def dar_acceso_portal(cliente, password_temporal: str | None = None) -> dict:
+    """Crea o reactiva la cuenta del portal; opcionalmente fija una temporal.
 
-    Si ya tiene acceso, reenvía el enlace. Devuelve (estado, correo_enviado).
+    No se envía ningún correo. El cliente entra con Google usando el correo de
+    su ficha. Si recepción define una contraseña temporal (como la
+    administradora con el personal), se la entrega en persona y el cliente debe
+    cambiarla en su primer ingreso; si ya tenía cuenta, eso la restablece.
     """
     if not cliente.correo:
         raise DatosInvalidos(
             "Registra el correo del cliente antes de darle acceso al portal."
         )
-    with transaction.atomic():
-        usuario = cliente.usuario
-        if usuario is None:
-            try:
+    try:
+        with transaction.atomic():
+            usuario = cliente.usuario
+            if usuario is None:
                 usuario = usuarios_services.crear_cuenta_cliente(
-                    cliente.nombre, cliente.correo
+                    cliente.nombre, cliente.correo, password_temporal
                 )
-            except usuarios_services.CorreoDuplicado:
-                raise Conflicto(
-                    "Ese correo ya lo usa otra cuenta del sistema."
-                ) from None
-            clientes_services.vincular_usuario(cliente, usuario)
-        else:
-            usuarios_services.reactivar_cuenta_cliente(usuario)
-    enviado = usuarios_services.enviar_invitacion_cliente(usuario)
-    return estado_acceso(cliente), enviado
+                clientes_services.vincular_usuario(cliente, usuario)
+            elif password_temporal:
+                usuarios_services.asignar_contrasena_temporal_cliente(
+                    usuario, password_temporal
+                )
+            else:
+                usuarios_services.reactivar_cuenta_cliente(usuario)
+    except usuarios_services.CorreoDuplicado:
+        raise Conflicto("Ese correo ya lo usa otra cuenta del sistema.") from None
+    except usuarios_services.DatosInvalidos as exc:
+        raise DatosInvalidos(str(exc)) from None
+    return estado_acceso(cliente)
 
 
 def quitar_acceso_portal(cliente) -> dict:

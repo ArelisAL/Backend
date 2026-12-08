@@ -242,5 +242,17 @@ class FiltroSolicitudesSerializer(serializers.Serializer):
 class AccesoPortalSerializer(serializers.Serializer):
     tiene_acceso = serializers.BooleanField()
     correo = serializers.EmailField(allow_null=True)
-    contrasena_creada = serializers.BooleanField()
-    correo_enviado = serializers.BooleanField(required=False)
+    tiene_contrasena = serializers.BooleanField()
+    debe_cambiar_contrasena = serializers.BooleanField()
+
+
+class DarAccesoPortalSerializer(serializers.Serializer):
+    """Contraseña temporal opcional que recepción entrega en persona."""
+
+    password_temporal = serializers.CharField(
+        max_length=128,
+        trim_whitespace=False,
+        write_only=True,
+        required=False,
+        allow_blank=True,
+    )

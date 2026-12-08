@@ -226,3 +226,79 @@ class TestAuthEndpoints:
             format="json",
         )
         assert respuesta.status_code == 401
+
+
+# --- Recuperar contraseña con Google (08/12/2026) ---------------------------
+
+RUTA_RECUPERAR_GOOGLE = "/api/v1/auth/google/recuperar-contrasena/"
+
+
+def _google_dice(monkeypatch, email, verificado=True):
+    from usuarios import services
+
+    monkeypatch.setattr(
+        services.id_token,
+        "verify_oauth2_token",
+        lambda credential, request, audience: {
+            "email": email,
+            "email_verified": verificado,
+        },
+    )
+
+
+@pytest.mark.django_db
+@override_settings(GOOGLE_OAUTH_CLIENT_ID="fran-web-client-id")
+def test_recuperar_con_google_quita_cambio_pendiente_y_cierra_sesiones(
+    client, monkeypatch
+):
+    from rest_framework_simplejwt.tokens import RefreshToken
+
+    from usuarios.models import Usuario
+
+    cuenta = Usuario.objects.create_user(
+        email="cliente.google@correo.test",
+        password="Temporal-Hilo-2026",
+        nombre="Cliente Google",
+        rol="cliente",
+        debe_cambiar_contraseña=True,
+    )
+    sesion = RefreshToken.for_user(cuenta)
+    _google_dice(monkeypatch, cuenta.email)
+    respuesta = client.post(
+        RUTA_RECUPERAR_GOOGLE,
+        {"credential": "token-ficticio", "nueva_contrasena": "Dedal-Lila-2026"},
+        format="json",
+    )
+    assert respuesta.status_code == 200, respuesta.json()
+    cuenta.refresh_from_db()
+    assert cuenta.check_password("Dedal-Lila-2026")
+    assert cuenta.debe_cambiar_contraseña is False
+    refresco = client.post(
+        "/api/v1/auth/refresh/", {"refresh": str(sesion)}, format="json"
+    )
+    assert refresco.status_code == 401
+
+
+@pytest.mark.django_db
+@override_settings(GOOGLE_OAUTH_CLIENT_ID="fran-web-client-id")
+def test_recuperar_con_google_reglas(client, monkeypatch, usuario_recepcionista):
+    cuerpo = {"credential": "token-ficticio", "nueva_contrasena": "Dedal-Lila-2026"}
+    # Recepción y costura no se recuperan solas: las restablece la administradora.
+    _google_dice(monkeypatch, usuario_recepcionista.email)
+    assert client.post(RUTA_RECUPERAR_GOOGLE, cuerpo, format="json").status_code == 403
+    # Correo sin cuenta o no verificado → 401 sin revelar nada.
+    _google_dice(monkeypatch, "nadie@correo.test")
+    assert client.post(RUTA_RECUPERAR_GOOGLE, cuerpo, format="json").status_code == 401
+    _google_dice(monkeypatch, usuario_recepcionista.email, verificado=False)
+    assert client.post(RUTA_RECUPERAR_GOOGLE, cuerpo, format="json").status_code == 401
+
+
+@pytest.mark.django_db
+@override_settings(GOOGLE_OAUTH_CLIENT_ID="")
+def test_recuperar_con_google_sin_configuracion_devuelve_503(client):
+    respuesta = client.post(
+        RUTA_RECUPERAR_GOOGLE,
+        {"credential": "token-ficticio", "nueva_contrasena": "Dedal-Lila-2026"},
+        format="json",
+    )
+    assert respuesta.status_code == 503

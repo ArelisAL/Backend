@@ -98,6 +98,15 @@ class SolicitarRecuperacionSerializer(serializers.Serializer):
     email = serializers.EmailField()
 
 
+class RecuperarConGoogleSerializer(serializers.Serializer):
+    """Formato de POST /api/v1/auth/google/recuperar-contrasena/."""
+
+    credential = serializers.CharField(
+        write_only=True, trim_whitespace=True, max_length=8192
+    )
+    nueva_contrasena = serializers.CharField(write_only=True)
+
+
 class RestablecerConEnlaceSerializer(serializers.Serializer):
     """Formato de POST /api/v1/auth/restablecer-contrasena/ (uid y token del enlace)."""
 
