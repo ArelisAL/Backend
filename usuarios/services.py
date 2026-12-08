@@ -527,10 +527,16 @@ def _contenido_correo_recuperacion(usuario: Usuario, enlace: str) -> tuple[str, 
     return html, texto
 
 
-def solicitar_recuperacion_contrasena(email: str | None) -> None:
+def solicitar_recuperacion_contrasena(
+    email: str | None, solo_clientes: bool = False
+) -> None:
     """Envía el enlace de recuperación SOLO si el correo es de una administradora
     o de un cliente del portal, activos. Nunca indica si el correo existe (la
     vista responde igual).
+
+    ``solo_clientes`` (pedido de Arelis, 08/12/2026): desde el portal del
+    cliente el enlace se envía únicamente a cuentas de cliente; la
+    administradora recupera la suya desde AdminWeb.
 
     El token es el de Django (``default_token_generator``): firmado con
     SECRET_KEY, vence en PASSWORD_RESET_TIMEOUT y deja de servir apenas cambia
@@ -541,6 +547,7 @@ def solicitar_recuperacion_contrasena(email: str | None) -> None:
         usuario is None
         or not usuario.activo
         or usuario.rol not in ROLES_CON_RECUPERACION
+        or (solo_clientes and usuario.rol != ROL_CLIENTE)
     ):
         logger.info("Recuperación de contraseña solicitada para cuenta no apta")
         return

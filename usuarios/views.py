@@ -457,7 +457,7 @@ MENSAJE_RECUPERACION = (
 
 
 class SolicitarRecuperacionView(APIView):
-    """POST /api/v1/auth/recuperar-contrasena/ — enlace por correo (solo administradora).
+    """POST /api/v1/auth/recuperar-contrasena/ — enlace por correo (administradora o cliente; con portal=true, solo cliente).
 
     Responde siempre lo mismo (202) exista o no el correo, para no revelarlo.
     """
@@ -481,7 +481,10 @@ class SolicitarRecuperacionView(APIView):
     def post(self, request, *args, **kwargs):
         serializer = SolicitarRecuperacionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        services.solicitar_recuperacion_contrasena(serializer.validated_data["email"])
+        services.solicitar_recuperacion_contrasena(
+            serializer.validated_data["email"],
+            solo_clientes=serializer.validated_data["portal"],
+        )
         return Response(
             {"detalle": MENSAJE_RECUPERACION}, status=status.HTTP_202_ACCEPTED
         )

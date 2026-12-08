@@ -88,6 +88,11 @@ class SolicitarRecuperacionSerializer(serializers.Serializer):
     """Formato de POST /api/v1/auth/recuperar-contrasena/."""
 
     email = serializers.EmailField()
+    portal = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="true desde el portal del cliente: solo se envía a cuentas de cliente.",
+    )
 
 
 class RecuperarConGoogleSerializer(serializers.Serializer):
