@@ -16,6 +16,15 @@ class Cliente(models.Model):
     correo = models.EmailField(unique=True, blank=True, null=True)
     # Pedido de la cliente (01/12/2026). Opcional: nulo = «Sin indicar».
     genero = models.CharField(max_length=10, choices=GENEROS, blank=True, null=True)
+    # Portal del cliente (07/12/2026): cuenta de acceso propia, creada por
+    # recepción o administración. Nula = el cliente no tiene acceso al portal.
+    usuario = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="perfil_cliente",
+        blank=True,
+        null=True,
+    )
 
     class Meta:
         verbose_name = "cliente"

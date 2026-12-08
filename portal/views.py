@@ -1,0 +1,432 @@
+"""Vistas del portal del cliente: token + permisos + servicio + JSON.
+
+Rutas del cliente bajo /api/v1/portal/ (rol cliente); rutas del personal para
+gestionar el acceso, revisar solicitudes y ver respuestas de cotización.
+"""
+
+from drf_spectacular.utils import OpenApiResponse, extend_schema
+from rest_framework import status
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.response import Response
+from rest_framework.settings import api_settings
+from rest_framework.views import APIView
+
+from clientes import services as clientes_services
+
+from . import services
+from .permissions import EsCliente, EsRecepcionOAdministradora
+from .serializers import (
+    AccesoPortalSerializer,
+    CambioEstadoPortalSerializer,
+    ComprobanteSerializer,
+    CotizacionSerializer,
+    CrearSolicitudSerializer,
+    EstadoCuentaSerializer,
+    FiltroSolicitudesSerializer,
+    FotoPortalSerializer,
+    ImagenSerializer,
+    PedidoPortalDetalleSerializer,
+    PedidoPortalSerializer,
+    PerfilClienteSerializer,
+    ResponderCotizacionSerializer,
+    RespuestaCotizacionPersonalSerializer,
+    RevisarSolicitudSerializer,
+    ServicioReferencialSerializer,
+    SolicitudPersonalSerializer,
+    SolicitudSerializer,
+    TomaMedidaPortalSerializer,
+)
+
+R401 = OpenApiResponse(description="Token JWT inválido o ausente")
+R403 = OpenApiResponse(description="Rol sin permiso")
+R404 = OpenApiResponse(description="No existe o no es tuyo")
+
+
+def _error(codigo: str, detalle: str, estado: int) -> Response:
+    return Response({"error": codigo, "detalle": detalle}, status=estado)
+
+
+def _respuesta_de_error(exc: Exception) -> Response:
+    if isinstance(exc, services.SinPerfilCliente):
+        return _error("sin_permiso", str(exc), status.HTTP_403_FORBIDDEN)
+    if isinstance(exc, services.NoEncontrado):
+        return _error("no_encontrado", str(exc), status.HTTP_404_NOT_FOUND)
+    if isinstance(exc, services.Conflicto):
+        return _error("conflicto", str(exc), status.HTTP_409_CONFLICT)
+    if isinstance(exc, services.DatosInvalidos):
+        return _error("datos_invalidos", str(exc), status.HTTP_400_BAD_REQUEST)
+    raise exc
+
+
+ERRORES = (
+    services.SinPerfilCliente,
+    services.NoEncontrado,
+    services.Conflicto,
+    services.DatosInvalidos,
+)
+
+
+def _paginar(request, view, consulta, serializer):
+    paginador = api_settings.DEFAULT_PAGINATION_CLASS()
+    pagina = paginador.paginate_queryset(consulta, request, view=view)
+    return paginador.get_paginated_response(serializer(pagina, many=True).data)
+
+
+class VistaCliente(APIView):
+    permission_classes = [EsCliente]
+
+    def cliente(self, request):
+        return services.cliente_de(request.user)
+
+    def pedido(self, request, codigo):
+        return services.obtener_pedido(self.cliente(request), codigo)
+
+
+# --- Cliente ----------------------------------------------------------------
+
+
+class PerfilView(VistaCliente):
+    @extend_schema(responses={200: PerfilClienteSerializer, 401: R401, 403: R403})
+    def get(self, request):
+        try:
+            cliente = self.cliente(request)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(
+            PerfilClienteSerializer(
+                {
+                    "nombre": cliente.nombre,
+                    "correo": cliente.correo,
+                    "telefono": cliente.telefono,
+                }
+            ).data
+        )
+
+
+class MisPedidosView(VistaCliente):
+    @extend_schema(responses={200: PedidoPortalSerializer(many=True), 403: R403})
+    def get(self, request):
+        try:
+            cliente = self.cliente(request)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return _paginar(
+            request, self, services.listar_pedidos(cliente), PedidoPortalSerializer
+        )
+
+
+class MiPedidoView(VistaCliente):
+    @extend_schema(responses={200: PedidoPortalDetalleSerializer, 404: R404})
+    def get(self, request, codigo: str):
+        try:
+            pedido = self.pedido(request, codigo)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        datos = PedidoPortalSerializer(pedido).data
+        datos["historial"] = CambioEstadoPortalSerializer(
+            services.historial_publico(pedido), many=True
+        ).data
+        datos["fotos"] = FotoPortalSerializer(
+            services.listar_fotos(pedido), many=True
+        ).data
+        return Response(datos)
+
+
+class MiFotoPedidoView(VistaCliente):
+    @extend_schema(responses={200: ImagenSerializer, 404: R404})
+    def get(self, request, codigo: str, foto_id: int):
+        try:
+            datos = services.foto_de_pedido(self.pedido(request, codigo), foto_id)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(ImagenSerializer(datos).data)
+
+
+class MisFotosPedidoView(VistaCliente):
+    @extend_schema(responses={200: FotoPortalSerializer(many=True), 404: R404})
+    def get(self, request, codigo: str):
+        try:
+            fotos = services.listar_fotos(self.pedido(request, codigo))
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(FotoPortalSerializer(fotos, many=True).data)
+
+
+class MiCotizacionView(VistaCliente):
+    @extend_schema(responses={200: CotizacionSerializer, 404: R404})
+    def get(self, request, codigo: str):
+        try:
+            datos = services.cotizacion(self.pedido(request, codigo))
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(CotizacionSerializer(datos).data)
+
+
+class ResponderCotizacionView(VistaCliente):
+    @extend_schema(
+        request=ResponderCotizacionSerializer,
+        responses={
+            201: CotizacionSerializer,
+            400: OpenApiResponse(description="Decisión inválida"),
+            404: R404,
+            409: OpenApiResponse(
+                description="Cotización sin cerrar, pedido entregado o ya respondida"
+            ),
+        },
+    )
+    def post(self, request, codigo: str):
+        entrada = ResponderCotizacionSerializer(data=request.data)
+        if not entrada.is_valid():
+            return _error(
+                "datos_invalidos",
+                "Indica si aceptas (ACEPTADA) o rechazas (RECHAZADA) la cotización.",
+                status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            cliente = self.cliente(request)
+            services.responder_cotizacion(
+                cliente,
+                codigo,
+                entrada.validated_data["decision"],
+                entrada.validated_data["comentario"],
+                request.user,
+            )
+            datos = services.cotizacion(services.obtener_pedido(cliente, codigo))
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(
+            CotizacionSerializer(datos).data, status=status.HTTP_201_CREATED
+        )
+
+
+class MiEstadoCuentaView(VistaCliente):
+    @extend_schema(responses={200: EstadoCuentaSerializer, 404: R404})
+    def get(self, request, codigo: str):
+        try:
+            datos = services.estado_cuenta(self.pedido(request, codigo))
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(EstadoCuentaSerializer(datos).data)
+
+
+class MiComprobanteView(VistaCliente):
+    @extend_schema(responses={200: ComprobanteSerializer, 404: R404})
+    def get(self, request, codigo: str, pago_id: int):
+        try:
+            cliente = self.cliente(request)
+            pedido = services.obtener_pedido(cliente, codigo)
+            datos = services.comprobante(cliente, pedido, pago_id)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(ComprobanteSerializer(datos).data)
+
+
+class MisMedidasView(VistaCliente):
+    @extend_schema(responses={200: TomaMedidaPortalSerializer(many=True), 403: R403})
+    def get(self, request):
+        try:
+            datos = services.listar_medidas(self.cliente(request))
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(TomaMedidaPortalSerializer(datos, many=True).data)
+
+
+class CatalogoReferencialView(VistaCliente):
+    @extend_schema(responses={200: ServicioReferencialSerializer(many=True)})
+    def get(self, request):
+        try:
+            self.cliente(request)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return _paginar(
+            request,
+            self,
+            services.catalogo_referencial(),
+            ServicioReferencialSerializer,
+        )
+
+
+class MisSolicitudesView(VistaCliente):
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    @extend_schema(responses={200: SolicitudSerializer(many=True)})
+    def get(self, request):
+        try:
+            cliente = self.cliente(request)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return _paginar(
+            request, self, services.listar_solicitudes_de(cliente), SolicitudSerializer
+        )
+
+    @extend_schema(
+        request={"multipart/form-data": CrearSolicitudSerializer},
+        responses={
+            201: SolicitudSerializer,
+            400: OpenApiResponse(description="Datos o foto inválidos"),
+        },
+    )
+    def post(self, request):
+        entrada = CrearSolicitudSerializer(data=request.data)
+        if not entrada.is_valid():
+            return _error(
+                "datos_invalidos",
+                "Elige el tipo de solicitud y cuéntanos qué necesitas.",
+                status.HTTP_400_BAD_REQUEST,
+            )
+        archivo = entrada.validated_data.pop("foto", None)
+        contenido = archivo.read() if archivo else None
+        try:
+            solicitud = services.crear_solicitud(
+                self.cliente(request), entrada.validated_data, contenido
+            )
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(
+            SolicitudSerializer(solicitud).data, status=status.HTTP_201_CREATED
+        )
+
+
+class MiFotoSolicitudView(VistaCliente):
+    @extend_schema(responses={200: ImagenSerializer, 404: R404})
+    def get(self, request, solicitud_id: int):
+        try:
+            solicitud = services.obtener_solicitud_de(
+                self.cliente(request), solicitud_id
+            )
+            datos = services.foto_solicitud(solicitud)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(ImagenSerializer(datos).data)
+
+
+# --- Personal del taller (recepción y administradora) -----------------------
+
+
+class AccesoPortalView(APIView):
+    """Crear o reenviar la invitación al portal, consultarla o quitarla."""
+
+    permission_classes = [EsRecepcionOAdministradora]
+
+    def _cliente(self, cliente_id):
+        return clientes_services.obtener_cliente(cliente_id)
+
+    @extend_schema(responses={200: AccesoPortalSerializer, 404: R404})
+    def get(self, request, cliente_id: int):
+        try:
+            cliente = self._cliente(cliente_id)
+        except clientes_services.ClienteNoEncontrado:
+            return _error("no_encontrado", "El cliente no existe.", 404)
+        return Response(AccesoPortalSerializer(services.estado_acceso(cliente)).data)
+
+    @extend_schema(
+        request=None,
+        responses={
+            200: AccesoPortalSerializer,
+            400: OpenApiResponse(description="El cliente no tiene correo"),
+            404: R404,
+            409: OpenApiResponse(description="El correo ya lo usa otra cuenta"),
+        },
+    )
+    def post(self, request, cliente_id: int):
+        try:
+            cliente = self._cliente(cliente_id)
+            estado, enviado = services.dar_acceso_portal(cliente)
+        except clientes_services.ClienteNoEncontrado:
+            return _error("no_encontrado", "El cliente no existe.", 404)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(
+            AccesoPortalSerializer({**estado, "correo_enviado": enviado}).data
+        )
+
+    @extend_schema(responses={200: AccesoPortalSerializer, 404: R404, 409: R404})
+    def delete(self, request, cliente_id: int):
+        try:
+            estado = services.quitar_acceso_portal(self._cliente(cliente_id))
+        except clientes_services.ClienteNoEncontrado:
+            return _error("no_encontrado", "El cliente no existe.", 404)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(AccesoPortalSerializer(estado).data)
+
+
+class SolicitudesPersonalView(APIView):
+    permission_classes = [EsRecepcionOAdministradora]
+
+    @extend_schema(
+        parameters=[FiltroSolicitudesSerializer],
+        responses={200: SolicitudPersonalSerializer(many=True)},
+    )
+    def get(self, request):
+        filtro = FiltroSolicitudesSerializer(data=request.query_params)
+        filtro.is_valid(raise_exception=True)
+        return _paginar(
+            request,
+            self,
+            services.listar_solicitudes(filtro.validated_data.get("estado")),
+            SolicitudPersonalSerializer,
+        )
+
+
+class SolicitudFotoPersonalView(APIView):
+    permission_classes = [EsRecepcionOAdministradora]
+
+    @extend_schema(responses={200: ImagenSerializer, 404: R404})
+    def get(self, request, solicitud_id: int):
+        try:
+            datos = services.foto_solicitud(services.obtener_solicitud(solicitud_id))
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(ImagenSerializer(datos).data)
+
+
+class RevisarSolicitudView(APIView):
+    permission_classes = [EsRecepcionOAdministradora]
+
+    @extend_schema(
+        request=RevisarSolicitudSerializer,
+        responses={
+            200: SolicitudPersonalSerializer,
+            404: R404,
+            409: OpenApiResponse(description="Solicitud ya revisada"),
+        },
+    )
+    def post(self, request, solicitud_id: int):
+        entrada = RevisarSolicitudSerializer(data=request.data)
+        if not entrada.is_valid():
+            return _error(
+                "datos_invalidos",
+                "Indica APROBADA o RECHAZADA.",
+                status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            solicitud = services.revisar_solicitud(
+                solicitud_id,
+                entrada.validated_data["decision"],
+                entrada.validated_data["respuesta"],
+                request.user,
+            )
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(SolicitudPersonalSerializer(solicitud).data)
+
+
+class RespuestaCotizacionPersonalView(APIView):
+    permission_classes = [EsRecepcionOAdministradora]
+
+    @extend_schema(
+        responses={
+            200: RespuestaCotizacionPersonalSerializer,
+            204: OpenApiResponse(description="El cliente aún no responde"),
+            404: R404,
+        }
+    )
+    def get(self, request, codigo: str):
+        try:
+            respuesta = services.respuesta_para_personal(codigo)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        if respuesta is None:
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        return Response(RespuestaCotizacionPersonalSerializer(respuesta).data)

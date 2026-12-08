@@ -6,7 +6,10 @@ usuarios/services.py). Nunca exponen el hash ni la contraseña (RF-M0-02).
 
 from rest_framework import serializers
 
-from .models import ROL_CHOICES, Usuario
+from .models import ROL_CHOICES, ROLES_PERSONAL, Usuario
+
+# Las cuentas de cliente se crean desde la ficha del cliente (portal), no aquí.
+ROL_CHOICES_PERSONAL = [(v, e) for v, e in ROL_CHOICES if v in ROLES_PERSONAL]
 
 
 class ErrorSerializer(serializers.Serializer):
@@ -77,7 +80,7 @@ class CrearUsuarioSerializer(serializers.Serializer):
 
     nombre = serializers.CharField(max_length=100)
     email = serializers.EmailField()
-    rol = serializers.ChoiceField(choices=ROL_CHOICES)
+    rol = serializers.ChoiceField(choices=ROL_CHOICES_PERSONAL)
     password = serializers.CharField(write_only=True)
 
 
@@ -86,7 +89,7 @@ class EditarUsuarioSerializer(serializers.Serializer):
 
     nombre = serializers.CharField(max_length=100, required=False)
     email = serializers.EmailField(required=False)
-    rol = serializers.ChoiceField(choices=ROL_CHOICES, required=False)
+    rol = serializers.ChoiceField(choices=ROL_CHOICES_PERSONAL, required=False)
 
 
 class SolicitarRecuperacionSerializer(serializers.Serializer):

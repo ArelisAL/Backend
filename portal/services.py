@@ -1,0 +1,500 @@
+"""Reglas del portal del cliente (pedido de la cliente, 07/12/2026).
+
+Regla central: un cliente SOLO ve sus propios datos. Cada función de lectura
+recibe el ``Cliente`` dueño de la cuenta y filtra por él; un pedido de otro
+cliente se trata como inexistente (404) para no revelar que existe.
+
+Decisiones que siguen pendientes (A2.0) y que aquí NO se inventan: impuestos,
+descuentos, redondeo, anticipo y qué ocurre después de aceptar o rechazar una
+cotización. El portal muestra lo que el taller ya registró y guarda la
+respuesta del cliente para que recepción la vea.
+"""
+
+import base64
+import logging
+from decimal import Decimal
+
+from django.conf import settings
+from django.db import IntegrityError, transaction
+from django.utils import timezone
+from django.utils.html import escape
+
+from clientes import services as clientes_services
+from flujo import services as flujo_services
+from inventario import services as inventario_services
+from pagos import services as pagos_services
+from pedidos import services as pedidos_services
+from pedidos.models import Pedido
+from servicios import services as servicios_services
+from usuarios import correo
+from usuarios import services as usuarios_services
+
+from .models import RespuestaCotizacion, SolicitudCliente
+
+logger = logging.getLogger("usuarios")
+
+MAX_BYTES_FOTO_SOLICITUD = 2 * 1024 * 1024
+
+
+class SinPerfilCliente(PermissionError):
+    """La cuenta no está ligada a ningún cliente (403)."""
+
+
+class NoEncontrado(Exception):
+    """El recurso no existe o no es del cliente (404)."""
+
+
+class DatosInvalidos(Exception):
+    """Datos con formato correcto que no cumplen la regla (400)."""
+
+
+class Conflicto(Exception):
+    """El estado actual no permite la acción (409)."""
+
+
+# --- Cuenta del portal (la gestiona recepción o administración) --------------
+
+
+def estado_acceso(cliente) -> dict:
+    usuario = cliente.usuario
+    return {
+        "tiene_acceso": bool(usuario and usuario.activo),
+        "correo": usuario.email if usuario else cliente.correo,
+        "contrasena_creada": bool(usuario and usuario.has_usable_password()),
+    }
+
+
+def dar_acceso_portal(cliente) -> tuple[dict, bool]:
+    """Crea (o reactiva) la cuenta del cliente y le envía la invitación.
+
+    Si ya tiene acceso, reenvía el enlace. Devuelve (estado, correo_enviado).
+    """
+    if not cliente.correo:
+        raise DatosInvalidos(
+            "Registra el correo del cliente antes de darle acceso al portal."
+        )
+    with transaction.atomic():
+        usuario = cliente.usuario
+        if usuario is None:
+            try:
+                usuario = usuarios_services.crear_cuenta_cliente(
+                    cliente.nombre, cliente.correo
+                )
+            except usuarios_services.CorreoDuplicado:
+                raise Conflicto(
+                    "Ese correo ya lo usa otra cuenta del sistema."
+                ) from None
+            clientes_services.vincular_usuario(cliente, usuario)
+        else:
+            usuarios_services.reactivar_cuenta_cliente(usuario)
+    enviado = usuarios_services.enviar_invitacion_cliente(usuario)
+    return estado_acceso(cliente), enviado
+
+
+def quitar_acceso_portal(cliente) -> dict:
+    if cliente.usuario is None:
+        raise Conflicto("El cliente no tiene acceso al portal.")
+    usuarios_services.desactivar_cuenta_cliente(cliente.usuario)
+    return estado_acceso(cliente)
+
+
+def cliente_de(usuario):
+    """Cliente dueño de la cuenta; sin cliente ligado → SinPerfilCliente."""
+    cliente = clientes_services.obtener_cliente_de_usuario(usuario)
+    if cliente is None:
+        raise SinPerfilCliente("Tu cuenta no está ligada a ningún cliente.")
+    return cliente
+
+
+# --- Pedidos del cliente ----------------------------------------------------
+
+
+def listar_pedidos(cliente):
+    return (
+        Pedido.objects.filter(cliente=cliente)
+        .select_related("prenda")
+        .order_by("-creado_en", "-id")
+    )
+
+
+def obtener_pedido(cliente, codigo: str) -> Pedido:
+    pedido = (
+        Pedido.objects.select_related("prenda")
+        .filter(cliente=cliente, codigo__iexact=codigo)
+        .first()
+    )
+    if pedido is None:
+        raise NoEncontrado("El pedido no existe.")
+    return pedido
+
+
+def historial_publico(pedido) -> list[dict]:
+    """Cambios de estado sin decir quién los hizo (dato interno del taller)."""
+    return [
+        {
+            "estado_anterior": cambio.estado_anterior,
+            "estado_nuevo": cambio.estado_nuevo,
+            "fecha_hora": cambio.fecha_hora,
+        }
+        for cambio in flujo_services.listar_historial(pedido)
+    ]
+
+
+def listar_fotos(pedido):
+    return pedidos_services.listar_fotos(pedido)
+
+
+def foto_de_pedido(pedido, foto_id: int) -> dict:
+    try:
+        foto = pedidos_services.obtener_foto(pedido, foto_id)
+    except pedidos_services.FotoNoEncontrada:
+        raise NoEncontrado("La foto no existe.") from None
+    return {
+        "imagen": pedidos_services.foto_como_data_url(foto),
+        "tipo": foto.imagen_tipo,
+    }
+
+
+# --- Cotización -------------------------------------------------------------
+
+
+def _respuesta(pedido):
+    return RespuestaCotizacion.objects.filter(pedido=pedido).first()
+
+
+def cotizacion(pedido) -> dict:
+    """Prendas cotizadas y total. Mientras recepción no cierre el total, el
+    importe es provisional y el cliente todavía no puede responder."""
+    lineas = [
+        {
+            "servicio": linea.servicio.nombre,
+            "detalle": linea.detalle,
+            "cantidad": linea.cantidad,
+            "precio_unitario": linea.precio_unitario,
+            "subtotal": linea.precio_unitario * linea.cantidad,
+        }
+        for linea in pedidos_services.listar_servicios_pedido(pedido)
+    ]
+    cerrada = pedido.total_cerrado_en is not None
+    total = (
+        pedido.total
+        if cerrada
+        else sum((linea["subtotal"] for linea in lineas), start=Decimal("0.00"))
+    )
+    respuesta = _respuesta(pedido)
+    return {
+        "codigo": pedido.codigo,
+        "lineas": lineas,
+        "total": total,
+        "cerrada": cerrada,
+        "puede_responder": cerrada
+        and respuesta is None
+        and pedido.estado != Pedido.ENTREGADO,
+        "respuesta": (
+            {
+                "decision": respuesta.decision,
+                "comentario": respuesta.comentario,
+                "total_respondido": respuesta.total_respondido,
+                "respondida_en": respuesta.respondida_en,
+            }
+            if respuesta
+            else None
+        ),
+        "nota": settings.PORTAL_NOTA_COTIZACION,
+    }
+
+
+def responder_cotizacion(
+    cliente, codigo: str, decision: str, comentario: str, usuario
+) -> RespuestaCotizacion:
+    """Guarda la respuesta del cliente. Supuesto (pendiente de A2.0): se
+    responde una sola vez; cambiarla o cancelar el pedido lo hace recepción."""
+    if decision not in (RespuestaCotizacion.ACEPTADA, RespuestaCotizacion.RECHAZADA):
+        raise DatosInvalidos("La respuesta debe ser ACEPTADA o RECHAZADA.")
+    with transaction.atomic():
+        pedido = obtener_pedido(cliente, codigo)
+        pedido = pedidos_services.obtener_pedido_bloqueado_por_codigo(pedido.codigo)
+        if pedido.total_cerrado_en is None:
+            raise Conflicto("La cotización todavía no está lista.")
+        if pedido.estado == Pedido.ENTREGADO:
+            raise Conflicto("El pedido ya fue entregado.")
+        if _respuesta(pedido) is not None:
+            raise Conflicto("Ya respondiste esta cotización.")
+        try:
+            return RespuestaCotizacion.objects.create(
+                pedido=pedido,
+                decision=decision,
+                comentario=(comentario or "").strip()[:500],
+                total_respondido=pedido.total,
+                respondida_por=usuario,
+            )
+        except IntegrityError:
+            raise Conflicto("Ya respondiste esta cotización.") from None
+
+
+def respuesta_para_personal(codigo: str):
+    """Respuesta del cliente para recepción/administración (None si no hay)."""
+    pedido = Pedido.objects.filter(codigo__iexact=codigo).first()
+    if pedido is None:
+        raise NoEncontrado("El pedido no existe.")
+    return _respuesta(pedido)
+
+
+# --- Saldo y pagos ----------------------------------------------------------
+
+
+def _abonos_validos(pedido):
+    return [
+        pago
+        for pago in pagos_services.listar_pagos(pedido.codigo, None)
+        if not pago.anulado
+    ]
+
+
+def estado_cuenta(pedido) -> dict:
+    """Total, abonado y saldo. El anticipo no se calcula: su política sigue
+    pendiente (A2.0), así que solo se listan los abonos registrados."""
+    abonos = _abonos_validos(pedido)
+    cerrado = pedido.total_cerrado_en is not None
+    pagado = sum((pago.monto for pago in abonos), start=Decimal("0.00"))
+    return {
+        "codigo": pedido.codigo,
+        "total_cerrado": cerrado,
+        "total": pedido.total if cerrado else None,
+        "pagado": pagado,
+        "saldo": pagos_services.saldo_pedido(pedido) if cerrado else None,
+        "anticipo_definido": False,
+        "abonos": [
+            {"id": pago.id, "monto": pago.monto, "fecha": pago.fecha} for pago in abonos
+        ],
+    }
+
+
+def comprobante(cliente, pedido, pago_id: int) -> dict:
+    abonos = _abonos_validos(pedido)
+    elegido = next((pago for pago in abonos if pago.id == pago_id), None)
+    if elegido is None:
+        raise NoEncontrado("El abono no existe.")
+    acumulado = sum(
+        (
+            pago.monto
+            for pago in abonos
+            if (pago.fecha, pago.id) <= (elegido.fecha, elegido.id)
+        ),
+        start=Decimal("0.00"),
+    )
+    return {
+        "numero": f"{pedido.codigo}-{elegido.id:05d}",
+        "codigo_pedido": pedido.codigo,
+        "cliente": cliente.nombre,
+        "prenda": pedido.prenda.nombre,
+        "monto": elegido.monto,
+        "fecha": elegido.fecha,
+        "total_pedido": pedido.total,
+        "pagado_a_la_fecha": acumulado,
+        "saldo_despues": pedido.total - acumulado,
+    }
+
+
+# --- Medidas y catálogo -----------------------------------------------------
+
+
+def listar_medidas(cliente) -> list[dict]:
+    """Tomas de medidas del cliente (solo lectura), con el nombre de cada medida."""
+    from catalogo.models import TipoMedida
+
+    tomas = list(clientes_services.listar_medidas(cliente.pk))
+    codigos = {codigo for toma in tomas for codigo in (toma.valores_cm or {})}
+    nombres = {
+        (tipo.categoria_id, tipo.codigo): tipo.nombre
+        for tipo in TipoMedida.objects.filter(codigo__in=codigos)
+    }
+    resultado = []
+    for toma in tomas:
+        resultado.append(
+            {
+                "id": toma.id,
+                "fecha": toma.fecha,
+                "categoria": toma.categoria.get_nombre_display(),
+                "prenda": toma.prenda.nombre if toma.prenda_id else None,
+                "valores": [
+                    {
+                        "codigo": codigo,
+                        "nombre": nombres.get((toma.categoria_id, codigo), codigo),
+                        "valor_cm": valor,
+                    }
+                    for codigo, valor in (toma.valores_cm or {}).items()
+                ],
+            }
+        )
+    return resultado
+
+
+def catalogo_referencial():
+    """Servicios activos del taller. Los marcados «requiere valoración» se
+    muestran como precio «desde»: el valor final lo da el taller."""
+    return [
+        servicio
+        for servicio in servicios_services.listar_servicios()
+        if servicio.activo
+        and (servicio.tarifa_base is not None or servicio.requiere_valoracion)
+    ]
+
+
+# --- Solicitudes de cita o pedido nuevo -------------------------------------
+
+
+def _validar_foto(contenido: bytes | None) -> str:
+    if not contenido:
+        return ""
+    if len(contenido) > MAX_BYTES_FOTO_SOLICITUD:
+        raise DatosInvalidos("La foto no puede superar 2 MB.")
+    try:
+        return inventario_services.tipo_de_imagen(contenido)
+    except inventario_services.DatosInventarioInvalidos:
+        raise DatosInvalidos("La foto debe ser JPG, PNG o WebP.") from None
+
+
+def crear_solicitud(cliente, datos: dict, foto: bytes | None) -> SolicitudCliente:
+    descripcion = (datos.get("descripcion") or "").strip()
+    if not descripcion:
+        raise DatosInvalidos("Cuéntanos qué necesitas.")
+    fecha = datos.get("fecha_preferida")
+    if fecha and fecha < timezone.localdate():
+        raise DatosInvalidos("La fecha preferida no puede ser anterior a hoy.")
+    tipo_foto = _validar_foto(foto)
+    return SolicitudCliente.objects.create(
+        cliente=cliente,
+        tipo=datos["tipo"],
+        descripcion=descripcion[:1000],
+        fecha_preferida=fecha,
+        foto=foto or None,
+        foto_tipo=tipo_foto,
+    )
+
+
+def listar_solicitudes_de(cliente):
+    return SolicitudCliente.objects.filter(cliente=cliente).defer("foto")
+
+
+def obtener_solicitud_de(cliente, solicitud_id: int) -> SolicitudCliente:
+    solicitud = SolicitudCliente.objects.filter(
+        cliente=cliente, pk=solicitud_id
+    ).first()
+    if solicitud is None:
+        raise NoEncontrado("La solicitud no existe.")
+    return solicitud
+
+
+def foto_solicitud(solicitud) -> dict:
+    if not solicitud.foto:
+        raise NoEncontrado("La solicitud no tiene foto.")
+    codificada = base64.b64encode(bytes(solicitud.foto)).decode("ascii")
+    return {
+        "imagen": f"data:{solicitud.foto_tipo};base64,{codificada}",
+        "tipo": solicitud.foto_tipo,
+    }
+
+
+def listar_solicitudes(estado: str | None = None):
+    solicitudes = SolicitudCliente.objects.select_related("cliente").defer("foto")
+    if estado:
+        solicitudes = solicitudes.filter(estado=estado)
+    return solicitudes
+
+
+def obtener_solicitud(solicitud_id: int) -> SolicitudCliente:
+    solicitud = (
+        SolicitudCliente.objects.select_related("cliente")
+        .filter(pk=solicitud_id)
+        .first()
+    )
+    if solicitud is None:
+        raise NoEncontrado("La solicitud no existe.")
+    return solicitud
+
+
+def revisar_solicitud(
+    solicitud_id: int, decision: str, respuesta: str, actor
+) -> SolicitudCliente:
+    """Recepción o administración aprueba o rechaza. Aprobar NO crea el pedido:
+    recepción lo registra como siempre, con prenda, fecha y prendas cotizadas."""
+    if decision not in (SolicitudCliente.APROBADA, SolicitudCliente.RECHAZADA):
+        raise DatosInvalidos("La decisión debe ser APROBADA o RECHAZADA.")
+    with transaction.atomic():
+        solicitud = (
+            SolicitudCliente.objects.select_for_update().filter(pk=solicitud_id).first()
+        )
+        if solicitud is None:
+            raise NoEncontrado("La solicitud no existe.")
+        if solicitud.estado != SolicitudCliente.PENDIENTE:
+            raise Conflicto("La solicitud ya fue revisada.")
+        solicitud.estado = decision
+        solicitud.respuesta = (respuesta or "").strip()[:500]
+        solicitud.revisada_por = actor
+        solicitud.revisada_en = timezone.now()
+        solicitud.save(
+            update_fields=["estado", "respuesta", "revisada_por", "revisada_en"]
+        )
+    return obtener_solicitud(solicitud_id)
+
+
+# --- Avisos por correo ------------------------------------------------------
+
+MENSAJES_ESTADO = {
+    Pedido.EN_PROCESO: (
+        "Tu pedido {codigo} está en proceso",
+        "Ya empezamos a trabajar en tu {prenda}.",
+    ),
+    Pedido.TERMINADO: (
+        "Tu pedido {codigo} está listo para retirar",
+        (
+            "Tu {prenda} está terminada y lista para retirar en el taller. "
+            "Revisa tu saldo en el portal antes de venir."
+        ),
+    ),
+    Pedido.ENTREGADO: (
+        "Tu pedido {codigo} fue entregado",
+        "Registramos la entrega de tu {prenda}. ¡Gracias por confiar en Fran-Costuras!",
+    ),
+}
+
+
+def avisar_cambio_estado(pedido_id: int, estado_nuevo: str) -> bool:
+    """Envía al cliente el aviso del nuevo estado de su pedido.
+
+    Solo si los avisos están encendidos (AVISOS_CLIENTE_CORREO) y el cliente
+    tiene acceso activo al portal. Se llama después de confirmar la
+    transacción (on_commit robusto): un fallo de correo no deshace el cambio.
+    """
+    if not settings.AVISOS_CLIENTE_CORREO or estado_nuevo not in MENSAJES_ESTADO:
+        return False
+    pedido = (
+        Pedido.objects.select_related("cliente__usuario", "prenda")
+        .filter(pk=pedido_id)
+        .first()
+    )
+    usuario = pedido.cliente.usuario if pedido else None
+    if usuario is None or not usuario.activo:
+        return False
+    asunto, cuerpo = MENSAJES_ESTADO[estado_nuevo]
+    datos = {"codigo": pedido.codigo, "prenda": pedido.prenda.nombre.lower()}
+    asunto = asunto.format(**datos)
+    cuerpo = cuerpo.format(**datos)
+    enlace = f"{settings.URL_PORTAL_CLIENTE}/pedidos/{pedido.codigo}"
+    html = (
+        '<div style="font-family:Arial,sans-serif;color:#45405A;max-width:520px">'
+        '<h2 style="color:#7250B5">Fran-Costuras</h2>'
+        f"<p>Hola {escape(pedido.cliente.nombre)}:</p>"
+        f"<p>{escape(cuerpo)}</p>"
+        f'<p><a href="{escape(enlace)}" style="display:inline-block;'
+        "padding:12px 20px;background:#7250B5;color:#FFFFFF;border-radius:8px;"
+        'text-decoration:none">Ver mi pedido</a></p>'
+        "</div>"
+    )
+    texto = f"Hola {pedido.cliente.nombre}:\n\n{cuerpo}\n\nVer mi pedido: {enlace}\n"
+    enviado = correo.enviar_correo(usuario.email, asunto, html, texto)
+    logger.info(
+        "Aviso de estado al cliente: %s", "enviado" if enviado else "no enviado"
+    )
+    return enviado

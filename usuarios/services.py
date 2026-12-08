@@ -33,7 +33,13 @@ from rest_framework_simplejwt.token_blacklist.models import (
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from . import correo
-from .models import ROL_ADMINISTRADORA, ROL_COSTURERA, ROL_RECEPCIONISTA, Usuario
+from .models import (
+    ROL_ADMINISTRADORA,
+    ROL_CLIENTE,
+    ROL_COSTURERA,
+    ROL_RECEPCIONISTA,
+    Usuario,
+)
 
 logger = logging.getLogger("usuarios")
 
@@ -265,11 +271,15 @@ def crear_usuario(datos: dict) -> Usuario:
 
 
 def listar_usuarios(rol: str | None = None):
-    """Lista los usuarios (2.2, RF-M0-02); paginado en la vista, filtro por rol."""
+    """Lista los usuarios (2.2, RF-M0-02); paginado en la vista, filtro por rol.
+
+    Las cuentas del portal del cliente solo aparecen si se piden con
+    ``rol=cliente``; se gestionan desde la ficha del cliente, no aquí.
+    """
     usuarios = Usuario.objects.all().order_by("nombre", "pk")
     if rol:
-        usuarios = usuarios.filter(rol=rol)
-    return usuarios
+        return usuarios.filter(rol=rol)
+    return usuarios.exclude(rol=ROL_CLIENTE)
 
 
 def obtener_costurera_activa(usuario_id: int) -> Usuario | None:
@@ -364,28 +374,62 @@ class RestablecimientoNoPermitido(Exception):
 ROLES_RESTABLECIBLES_POR_ADMIN = (ROL_RECEPCIONISTA, ROL_COSTURERA)
 
 
-def _contenido_correo_recuperacion(usuario: Usuario, enlace: str) -> tuple[str, str]:
+ROLES_CON_RECUPERACION = (ROL_ADMINISTRADORA, ROL_CLIENTE)
+
+
+def _url_restablecer(usuario: Usuario) -> str:
+    """La administradora vuelve a AdminWeb; el cliente, al portal del Frontend."""
+    if usuario.rol == ROL_CLIENTE:
+        return settings.URL_RESTABLECER_CONTRASENA_CLIENTE
+    return settings.URL_RESTABLECER_CONTRASENA
+
+
+def _enlace_contrasena(usuario: Usuario) -> str:
+    uid = urlsafe_base64_encode(force_bytes(usuario.pk))
+    token = default_token_generator.make_token(usuario)
+    return f"{_url_restablecer(usuario)}?{urlencode({'uid': uid, 'token': token})}"
+
+
+def _contenido_correo_recuperacion(
+    usuario: Usuario, enlace: str, invitacion: bool = False
+) -> tuple[str, str]:
     minutos = max(1, settings.PASSWORD_RESET_TIMEOUT // 60)
     nombre = escape(usuario.nombre or "")
     enlace_html = escape(enlace)
+    if invitacion:
+        motivo = (
+            "El taller Fran-Costuras te dio acceso a tu portal de cliente, donde "
+            "puedes ver tus pedidos, medidas, cotizaciones y saldo."
+        )
+        boton = "Crear mi contraseña"
+    elif usuario.rol == ROL_CLIENTE:
+        motivo = (
+            "Recibimos una solicitud para restablecer la contraseña de tu portal "
+            "de cliente."
+        )
+        boton = "Crear una contraseña nueva"
+    else:
+        motivo = (
+            "Recibimos una solicitud para restablecer la contraseña de tu cuenta "
+            "de administración."
+        )
+        boton = "Crear una contraseña nueva"
     html = (
         '<div style="font-family:Arial,sans-serif;color:#45405A;max-width:520px">'
         '<h2 style="color:#7250B5">Fran-Costuras</h2>'
         f"<p>Hola {nombre}:</p>"
-        "<p>Recibimos una solicitud para restablecer la contraseña de tu cuenta "
-        "de administración.</p>"
+        f"<p>{escape(motivo)}</p>"
         f'<p><a href="{enlace_html}" style="display:inline-block;padding:12px 20px;'
         'background:#7250B5;color:#FFFFFF;border-radius:8px;text-decoration:none">'
-        "Crear una contraseña nueva</a></p>"
+        f"{boton}</a></p>"
         f"<p>El enlace vence en {minutos} minutos y solo se puede usar una vez.</p>"
         "<p>Si no fuiste tú, ignora este correo: tu contraseña no cambiará.</p>"
         "</div>"
     )
     texto = (
         f"Hola {usuario.nombre}:\n\n"
-        "Recibimos una solicitud para restablecer la contraseña de tu cuenta de "
-        "administración de Fran-Costuras.\n\n"
-        f"Abre este enlace para crear una contraseña nueva:\n{enlace}\n\n"
+        f"{motivo}\n\n"
+        f"Abre este enlace para crear tu contraseña:\n{enlace}\n\n"
         f"El enlace vence en {minutos} minutos y solo se puede usar una vez.\n"
         "Si no fuiste tú, ignora este correo: tu contraseña no cambiará.\n"
     )
@@ -394,20 +438,22 @@ def _contenido_correo_recuperacion(usuario: Usuario, enlace: str) -> tuple[str, 
 
 def solicitar_recuperacion_contrasena(email: str | None) -> None:
     """Envía el enlace de recuperación SOLO si el correo es de una administradora
-    activa. Nunca indica al cliente si el correo existe (la vista responde igual).
+    o de un cliente del portal, activos. Nunca indica si el correo existe (la
+    vista responde igual).
 
     El token es el de Django (``default_token_generator``): firmado con
     SECRET_KEY, vence en PASSWORD_RESET_TIMEOUT y deja de servir apenas cambia
     la contraseña (un solo uso). No se guarda en la base ni en los logs.
     """
     usuario = _buscar_usuario(email or "")
-    if usuario is None or not usuario.activo or usuario.rol != ROL_ADMINISTRADORA:
+    if (
+        usuario is None
+        or not usuario.activo
+        or usuario.rol not in ROLES_CON_RECUPERACION
+    ):
         logger.info("Recuperación de contraseña solicitada para cuenta no apta")
         return
-    uid = urlsafe_base64_encode(force_bytes(usuario.pk))
-    token = default_token_generator.make_token(usuario)
-    enlace = f"{settings.URL_RESTABLECER_CONTRASENA}?{urlencode({'uid': uid, 'token': token})}"
-    html, texto = _contenido_correo_recuperacion(usuario, enlace)
+    html, texto = _contenido_correo_recuperacion(usuario, _enlace_contrasena(usuario))
     enviado = correo.enviar_correo(
         usuario.email, "Restablece tu contraseña · Fran-Costuras", html, texto
     )
@@ -417,10 +463,30 @@ def solicitar_recuperacion_contrasena(email: str | None) -> None:
     )
 
 
+def enviar_invitacion_cliente(usuario: Usuario) -> bool:
+    """Envía al cliente el enlace para crear su contraseña del portal.
+
+    Usa el mismo token de un solo uso que la recuperación. Devuelve True si
+    Resend aceptó el correo.
+    """
+    if usuario.rol != ROL_CLIENTE or not usuario.activo:
+        return False
+    html, texto = _contenido_correo_recuperacion(
+        usuario, _enlace_contrasena(usuario), invitacion=True
+    )
+    enviado = correo.enviar_correo(
+        usuario.email, "Tu portal de cliente · Fran-Costuras", html, texto
+    )
+    logger.info(
+        "Invitación al portal: correo %s", "enviado" if enviado else "no enviado"
+    )
+    return enviado
+
+
 def restablecer_contrasena_con_enlace(
     uid: str | None, token: str | None, nueva_contrasena: str | None
 ) -> None:
-    """Fija la contraseña nueva con el enlace del correo (solo administradora).
+    """Fija la contraseña nueva con el enlace del correo (administradora o cliente).
 
     - uid/token inválidos, vencidos o ya usados → EnlaceInvalido (400).
     - Contraseña nueva según SEG-03 → DatosInvalidos (400).
@@ -434,7 +500,7 @@ def restablecer_contrasena_con_enlace(
     if (
         usuario is None
         or not usuario.activo
-        or usuario.rol != ROL_ADMINISTRADORA
+        or usuario.rol not in ROLES_CON_RECUPERACION
         or not default_token_generator.check_token(usuario, token or "")
     ):
         logger.info("Restablecimiento rechazado: enlace inválido o vencido")
@@ -473,4 +539,68 @@ def restablecer_contrasena_por_administradora(
         usuario.save(update_fields=["password", "debe_cambiar_contraseña"])
         _invalidar_refresh_del_usuario(usuario)
     logger.info("Contraseña temporal asignada por la administradora")
+    return usuario
+
+
+# --- Cuentas del portal del cliente (07/12/2026) -----------------------------
+
+
+def crear_cuenta_cliente(nombre: str, email: str) -> Usuario:
+    """Crea la cuenta del portal para un cliente, sin contraseña utilizable.
+
+    El cliente crea su contraseña con el enlace de invitación (un solo uso).
+    - Correo ya usado por otra cuenta → CorreoDuplicado (409).
+    """
+    email = _normalizar_email(email)
+    if not email:
+        raise DatosInvalidos("El cliente necesita un correo para acceder al portal")
+    if Usuario.objects.filter(email=email).exists():
+        raise CorreoDuplicado("Ya existe una cuenta con ese correo")
+    try:
+        with transaction.atomic():
+            usuario = Usuario(
+                email=email,
+                nombre=(nombre or "")[:100],
+                rol=ROL_CLIENTE,
+                debe_cambiar_contraseña=False,
+                activo=True,
+            )
+            usuario.set_unusable_password()
+            usuario.save()
+            return usuario
+    except IntegrityError as exc:
+        raise CorreoDuplicado("Ya existe una cuenta con ese correo") from exc
+
+
+def reactivar_cuenta_cliente(usuario: Usuario) -> Usuario:
+    if usuario.rol != ROL_CLIENTE:
+        raise DatosInvalidos("La cuenta no es de un cliente")
+    if not usuario.activo:
+        usuario.activo = True
+        usuario.save(update_fields=["activo"])
+    return usuario
+
+
+def desactivar_cuenta_cliente(usuario: Usuario) -> Usuario:
+    """Quita el acceso al portal sin borrar la cuenta y cierra sus sesiones."""
+    if usuario.rol != ROL_CLIENTE:
+        raise DatosInvalidos("La cuenta no es de un cliente")
+    with transaction.atomic():
+        if usuario.activo:
+            usuario.activo = False
+            usuario.save(update_fields=["activo"])
+        _invalidar_refresh_del_usuario(usuario)
+    return usuario
+
+
+def cambiar_correo_cuenta_cliente(usuario: Usuario, email: str) -> Usuario:
+    """Mantiene el correo de acceso igual al correo de la ficha del cliente."""
+    email = _normalizar_email(email)
+    if usuario.rol != ROL_CLIENTE or email == usuario.email:
+        return usuario
+    if Usuario.objects.filter(email=email).exclude(pk=usuario.pk).exists():
+        raise CorreoDuplicado("Ya existe una cuenta con ese correo")
+    usuario.email = email
+    usuario.save(update_fields=["email"])
+    _invalidar_refresh_del_usuario(usuario)
     return usuario
