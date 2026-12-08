@@ -28,7 +28,7 @@ from pedidos.tests.fabricas import (
     crear_usuario,
 )
 from portal import services
-from portal.models import RespuestaCotizacion, SolicitudCliente
+from portal.models import FotoSolicitud, RespuestaCotizacion, SolicitudCliente
 from servicios.models import Servicio
 from usuarios.models import Usuario
 from usuarios.tests.conftest import ClientSeguro
@@ -145,8 +145,9 @@ def datos():
         cliente=berta,
         tipo=SolicitudCliente.CITA,
         descripcion="Cita para medir",
-        foto=JPG,
-        foto_tipo="image/jpeg",
+    )
+    FotoSolicitud.objects.create(
+        solicitud=solicitud_b, imagen=JPG, imagen_tipo="image/jpeg"
     )
     return {
         **catalogo,
@@ -237,6 +238,13 @@ def test_cliente_solo_ve_sus_medidas_y_solicitudes(datos):
     assert "tomada_por" not in medidas[0]
     assert api.get("/api/v1/portal/solicitudes/").json()["results"] == []
     foto = f"/api/v1/portal/solicitudes/{datos['solicitud_b'].id}/foto/"
+    foto_b = FotoSolicitud.objects.get(solicitud=datos["solicitud_b"])
+    assert (
+        api.get(
+            f"/api/v1/portal/solicitudes/{datos['solicitud_b'].id}/fotos/{foto_b.id}/"
+        ).status_code
+        == 404
+    )
     assert api.get(foto).status_code == 404
 
 
@@ -619,3 +627,133 @@ def test_sin_aviso_si_el_cliente_no_tiene_portal(datos, settings):
     with mock.patch(CORREO, return_value=True) as enviar:
         assert services.avisar_cambio_estado(pedido.pk, Pedido.EN_PROCESO) is False
     enviar.assert_not_called()
+
+
+# --- Solicitud de cotización con imágenes del diseño (08/12/2026) ----------
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+
+
+def _imagen(nombre="diseno.jpg", contenido=JPG, tipo="image/jpeg"):
+    return SimpleUploadedFile(nombre, contenido, content_type=tipo)
+
+
+def test_cliente_pide_cotizacion_con_varias_imagenes_y_recepcion_cotiza(datos):
+    api = _api(datos["cuenta_a"])
+    respuesta = api.post(
+        "/api/v1/portal/solicitudes/",
+        {
+            "tipo": "COTIZACION",
+            "descripcion": "Vestido como el de las fotos, en lila",
+            "servicio": datos["servicio"].id,
+            "fotos": [_imagen(), _imagen("atras.png", PNG, "image/png")],
+        },
+        format="multipart",
+    )
+    assert respuesta.status_code == 201, respuesta.json()
+    creada = respuesta.json()
+    assert creada["tipo"] == "COTIZACION" and creada["estado"] == "PENDIENTE"
+    assert len(creada["fotos"]) == 2 and creada["tiene_foto"] is True
+    assert creada["servicio_nombre"] == "Basta de pantalón"
+    assert creada["monto_cotizado"] is None
+    segunda = creada["fotos"][1]["id"]
+    ruta_foto = f"/api/v1/portal/solicitudes/{creada['id']}/fotos/{segunda}/"
+    assert api.get(ruta_foto).json()["imagen"].startswith("data:image/png")
+    # Otra clienta no ve las imágenes del diseño.
+    assert _api(datos["cuenta_b"]).get(ruta_foto).status_code == 404
+
+    recep = _api(datos["recep"])
+    lista = recep.get("/api/v1/solicitudes-cliente/?tipo=COTIZACION").json()
+    assert [s["id"] for s in lista["results"]] == [creada["id"]]
+    assert (
+        recep.get(
+            f"/api/v1/solicitudes-cliente/{creada['id']}/fotos/{segunda}/"
+        ).status_code
+        == 200
+    )
+    revisada = recep.post(
+        f"/api/v1/solicitudes-cliente/{creada['id']}/revisar/",
+        {
+            "decision": "APROBADA",
+            "respuesta": "Incluye forro",
+            "monto_cotizado": "85.50",
+        },
+        format="json",
+    )
+    assert revisada.status_code == 200, revisada.json()
+    mia = api.get("/api/v1/portal/solicitudes/").json()["results"][0]
+    assert mia["estado"] == "APROBADA"
+    assert Decimal(mia["monto_cotizado"]) == Decimal("85.50")
+
+
+def test_cotizacion_exige_imagen_y_limita_cantidad(datos):
+    api = _api(datos["cuenta_a"])
+    sin_imagen = api.post(
+        "/api/v1/portal/solicitudes/",
+        {"tipo": "COTIZACION", "descripcion": "Un vestido"},
+        format="multipart",
+    )
+    assert sin_imagen.status_code == 400
+    demasiadas = api.post(
+        "/api/v1/portal/solicitudes/",
+        {
+            "tipo": "COTIZACION",
+            "descripcion": "Un vestido",
+            "fotos": [_imagen(f"{i}.jpg") for i in range(6)],
+        },
+        format="multipart",
+    )
+    assert demasiadas.status_code == 400
+    assert not SolicitudCliente.objects.filter(tipo="COTIZACION").exists()
+
+
+def test_cotizacion_rechaza_servicio_inactivo(datos):
+    inactivo = Servicio.objects.get(codigo="INA-001")
+    respuesta = _api(datos["cuenta_a"]).post(
+        "/api/v1/portal/solicitudes/",
+        {
+            "tipo": "COTIZACION",
+            "descripcion": "Algo",
+            "servicio": inactivo.id,
+            "fotos": [_imagen()],
+        },
+        format="multipart",
+    )
+    assert respuesta.status_code == 400
+
+
+@pytest.mark.parametrize("monto", ["0", "-5", "abc", "1.234"])
+def test_monto_cotizado_invalido(datos, monto):
+    solicitud = SolicitudCliente.objects.create(
+        cliente=datos["ana"], tipo="COTIZACION", descripcion="Vestido"
+    )
+    respuesta = _api(datos["recep"]).post(
+        f"/api/v1/solicitudes-cliente/{solicitud.id}/revisar/",
+        {"decision": "APROBADA", "monto_cotizado": monto},
+        format="json",
+    )
+    assert respuesta.status_code == 400
+
+
+def test_monto_solo_en_cotizacion_aprobada(datos):
+    recep = _api(datos["recep"])
+    cita = datos["solicitud_b"]
+    assert (
+        recep.post(
+            f"/api/v1/solicitudes-cliente/{cita.id}/revisar/",
+            {"decision": "APROBADA", "monto_cotizado": "10.00"},
+            format="json",
+        ).status_code
+        == 400
+    )
+    cotizacion = SolicitudCliente.objects.create(
+        cliente=datos["ana"], tipo="COTIZACION", descripcion="Vestido"
+    )
+    assert (
+        recep.post(
+            f"/api/v1/solicitudes-cliente/{cotizacion.id}/revisar/",
+            {"decision": "RECHAZADA", "monto_cotizado": "10.00"},
+            format="json",
+        ).status_code
+        == 400
+    )
