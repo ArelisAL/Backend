@@ -256,3 +256,26 @@ class DarAccesoPortalSerializer(serializers.Serializer):
         required=False,
         allow_blank=True,
     )
+
+
+class RegistroClienteSerializer(serializers.Serializer):
+    """«Crear cuenta» del portal: el cliente se registra solo (08/12/2026)."""
+
+    nombre = serializers.CharField(max_length=100)
+    email = serializers.EmailField()
+    password = serializers.CharField(
+        max_length=128, trim_whitespace=False, write_only=True
+    )
+
+
+class CredencialGoogleSerializer(serializers.Serializer):
+    """Token de identidad de Google (no OAuth code)."""
+
+    credential = serializers.CharField(
+        write_only=True, trim_whitespace=True, max_length=8192
+    )
+
+
+class TokensSerializer(serializers.Serializer):
+    access = serializers.CharField()
+    refresh = serializers.CharField()

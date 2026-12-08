@@ -137,11 +137,25 @@ def login(email: str, password: str | None) -> dict:
     return _emitir_tokens(usuario)
 
 
-def _usuario_de_credencial_google(credential: str) -> Usuario:
-    """Verifica el ID token de Google y devuelve la cuenta activa de ese correo.
+class GoogleSoloClientes(Exception):
+    """El personal del taller intenta usar Google (403, pedido de Arelis 08/12/2026).
 
-    Nunca crea cuentas públicas. La firma, audiencia y expiración se verifican
-    con la biblioteca oficial; además se exige correo verificado y usuario activo.
+    Google es solo para clientes: administradora, recepción y costura entran
+    con su correo y contraseña.
+    """
+
+
+MENSAJE_GOOGLE_SOLO_CLIENTES = (
+    "El acceso con Google es solo para clientes. "
+    "El personal del taller entra con su correo y contraseña."
+)
+
+
+def verificar_credencial_google(credential: str) -> dict:
+    """Verifica el ID token de Google y devuelve {"email", "nombre"} verificados.
+
+    La firma, audiencia y expiración se verifican con la biblioteca oficial;
+    además se exige correo verificado por Google.
     """
     client_id = getattr(settings, "GOOGLE_OAUTH_CLIENT_ID", "")
     if not client_id:
@@ -167,36 +181,54 @@ def _usuario_de_credencial_google(credential: str) -> Usuario:
     if datos.get("email_verified") is not True or not datos.get("email"):
         logger.info("Verificación Google fallida: correo no verificado")
         raise CredencialesInvalidas("Credenciales inválidas")
-    usuario = _buscar_usuario(datos["email"])
-    if usuario is None or not usuario.activo:
+    return {
+        "email": _normalizar_email(datos["email"]),
+        "nombre": str(datos.get("name") or "").strip()[:100],
+    }
+
+
+def cuenta_de_cliente_para_google(email: str) -> Usuario | None:
+    """Cuenta del correo verificado por Google, solo si es de un cliente.
+
+    - Sin cuenta → None (el portal crea la cuenta del cliente).
+    - Cuenta del personal → GoogleSoloClientes (403).
+    - Cuenta de cliente desactivada por el taller → CredencialesInvalidas (401).
+    """
+    usuario = _buscar_usuario(email)
+    if usuario is None:
+        return None
+    if usuario.rol != ROL_CLIENTE:
+        logger.info("Google rechazado: la cuenta es del personal")
+        raise GoogleSoloClientes(MENSAJE_GOOGLE_SOLO_CLIENTES)
+    if not usuario.activo:
         logger.info("Verificación Google fallida: cuenta no disponible")
         raise CredencialesInvalidas("Credenciales inválidas")
     return usuario
 
 
-def login_con_google(credential: str) -> dict:
-    """Autentica con Google una cuenta ya creada por el taller."""
-    return _emitir_tokens(_usuario_de_credencial_google(credential))
+def emitir_tokens(usuario: Usuario) -> dict:
+    """Par de tokens {access, refresh} para una cuenta ya autenticada."""
+    return _emitir_tokens(usuario)
 
 
 def recuperar_contrasena_con_google(
     credential: str, nueva_contrasena: str | None
 ) -> None:
-    """El cliente (o la administradora) crea una contraseña nueva probando con
-    Google que es dueño del correo de su cuenta. No necesita correo de Resend.
+    """El cliente crea una contraseña nueva probando con Google que es dueño del
+    correo de su cuenta. No necesita correo de Resend.
 
     - Credencial inválida, correo no verificado o sin cuenta → CredencialesInvalidas.
-    - Solo cuentas con recuperación propia (cliente, administradora) →
-      RestablecimientoNoPermitido; recepción y costura las restablece la
-      administradora.
+    - Google es solo para clientes (08/12/2026): cuentas del personal →
+      GoogleSoloClientes. La administradora recupera con el enlace por correo;
+      recepción y costura las restablece la administradora.
     - Contraseña nueva según SEG-03 → DatosInvalidos.
     - Quita el cambio obligatorio pendiente y cierra las sesiones anteriores.
     """
-    usuario = _usuario_de_credencial_google(credential)
-    if usuario.rol not in ROLES_CON_RECUPERACION:
-        raise RestablecimientoNoPermitido(
-            "Pide a la administradora que restablezca tu contraseña"
-        )
+    datos = verificar_credencial_google(credential)
+    usuario = cuenta_de_cliente_para_google(datos["email"])
+    if usuario is None:
+        logger.info("Verificación Google fallida: cuenta no disponible")
+        raise CredencialesInvalidas("Credenciales inválidas")
     _validar_contrasena_nueva(usuario, nueva_contrasena)
     with transaction.atomic():
         usuario.set_password(nueva_contrasena)
@@ -584,6 +616,39 @@ def crear_cuenta_cliente(
     except IntegrityError as exc:
         raise CorreoDuplicado("Ya existe una cuenta con ese correo") from exc
     logger.info("Cuenta del portal creada")
+    return usuario
+
+
+def registrar_cuenta_cliente(nombre: str, email: str, password: str | None) -> Usuario:
+    """El cliente crea su propia cuenta del portal (08/12/2026).
+
+    - password=None: entra con Google (correo ya verificado), sin contraseña.
+    - Con contraseña: la elige el propio cliente, según SEG-03; no es temporal.
+    - Correo ya usado por otra cuenta → CorreoDuplicado (409).
+    """
+    email = _normalizar_email(email)
+    if not email:
+        raise DatosInvalidos("Escribe tu correo")
+    if Usuario.objects.filter(email=email).exists():
+        raise CorreoDuplicado("Ya existe una cuenta con ese correo")
+    usuario = Usuario(
+        email=email,
+        nombre=(nombre or "")[:100],
+        rol=ROL_CLIENTE,
+        debe_cambiar_contraseña=False,
+        activo=True,
+    )
+    if password is None:
+        usuario.set_unusable_password()
+    else:
+        _validar_contrasena_nueva(usuario, password)
+        usuario.set_password(password)
+    try:
+        with transaction.atomic():
+            usuario.save()
+    except IntegrityError as exc:
+        raise CorreoDuplicado("Ya existe una cuenta con ese correo") from exc
+    logger.info("Cuenta del portal creada por el propio cliente")
     return usuario
 
 

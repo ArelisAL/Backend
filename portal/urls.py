@@ -7,6 +7,9 @@ from . import views
 app_name = "portal"
 
 urlpatterns = [
+    # Cuenta propia del cliente (08/12/2026): crear cuenta y Google (solo clientes).
+    path("auth/registro/", views.RegistroClienteView.as_view(), name="registro"),
+    path("auth/google/", views.LoginGoogleView.as_view(), name="auth_google"),
     # Cliente (rol cliente): solo sus propios datos.
     path("portal/perfil/", views.PerfilView.as_view(), name="perfil"),
     path("portal/pedidos/", views.MisPedidosView.as_view(), name="pedidos"),

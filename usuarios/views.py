@@ -29,7 +29,6 @@ from .serializers import (
     EditarUsuarioSerializer,
     ErrorSerializer,
     FiltroUsuariosSerializer,
-    LoginGoogleSerializer,
     LoginResponseSerializer,
     LoginSerializer,
     LogoutSerializer,
@@ -121,53 +120,10 @@ class LoginView(APIView):
         return Response(tokens, status=status.HTTP_200_OK)
 
 
-class LoginGoogleView(APIView):
-    """POST /api/v1/auth/google/ — verifica Google y entrega JWT propio."""
-
-    authentication_classes = []
-    permission_classes = []
-    throttle_classes = [LoginPorIPThrottle]
-
-    @extend_schema(
-        request=LoginGoogleSerializer,
-        responses={
-            200: LoginResponseSerializer,
-            400: ERROR_400,
-            401: _doc_error(
-                "Credencial Google inválida o cuenta no habilitada",
-                "credenciales_invalidas",
-                "Credenciales inválidas",
-            ),
-            429: ERROR_429,
-            503: _doc_error(
-                "Verificación de Google no configurada o temporalmente indisponible",
-                "proveedor_no_disponible",
-                "El acceso con Google no está disponible temporalmente",
-            ),
-        },
-    )
-    def post(self, request, *args, **kwargs):
-        serializer = LoginGoogleSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        try:
-            tokens = services.login_con_google(serializer.validated_data["credential"])
-        except services.CredencialesInvalidas as exc:
-            return _error("credenciales_invalidas", exc, status.HTTP_401_UNAUTHORIZED)
-        except services.ProveedorGoogleNoDisponible:
-            return Response(
-                {
-                    "error": "proveedor_no_disponible",
-                    "detalle": "El acceso con Google no está disponible temporalmente",
-                },
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
-        return Response(tokens, status=status.HTTP_200_OK)
-
-
 class RecuperarConGoogleView(APIView):
     """POST /api/v1/auth/google/recuperar-contrasena/ — nueva contraseña con Google.
 
-    El cliente (o la administradora) demuestra con Google que es dueño del
+    Solo clientes (08/12/2026): el cliente demuestra con Google que es dueño del
     correo de su cuenta y crea una contraseña nueva, sin correo de recuperación.
     """
 
@@ -186,9 +142,9 @@ class RecuperarConGoogleView(APIView):
                 "Credenciales inválidas",
             ),
             403: _doc_error(
-                "La cuenta no puede recuperar su contraseña por sí misma",
+                "Google es solo para clientes",
                 "sin_permiso",
-                "Pide a la administradora que restablezca tu contraseña",
+                services.MENSAJE_GOOGLE_SOLO_CLIENTES,
             ),
             429: ERROR_429,
             503: _doc_error(
@@ -205,7 +161,7 @@ class RecuperarConGoogleView(APIView):
             services.recuperar_contrasena_con_google(**serializer.validated_data)
         except services.CredencialesInvalidas as exc:
             return _error("credenciales_invalidas", exc, status.HTTP_401_UNAUTHORIZED)
-        except services.RestablecimientoNoPermitido as exc:
+        except services.GoogleSoloClientes as exc:
             return _error("sin_permiso", exc, status.HTTP_403_FORBIDDEN)
         except services.DatosInvalidos as exc:
             return _error("datos_invalidos", exc, status.HTTP_400_BAD_REQUEST)

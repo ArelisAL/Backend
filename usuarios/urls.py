@@ -10,7 +10,6 @@ app_name = "usuarios"
 
 urlpatterns = [
     path("auth/login/", views.LoginView.as_view(), name="auth_login"),
-    path("auth/google/", views.LoginGoogleView.as_view(), name="auth_google"),
     path(
         "auth/google/recuperar-contrasena/",
         views.RecuperarConGoogleView.as_view(),

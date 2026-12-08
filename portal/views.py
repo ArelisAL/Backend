@@ -12,6 +12,8 @@ from rest_framework.settings import api_settings
 from rest_framework.views import APIView
 
 from clientes import services as clientes_services
+from usuarios import services as usuarios_services
+from usuarios.throttles import LoginPorIPThrottle, RegistroPorIPThrottle
 
 from . import services
 from .permissions import EsCliente, EsRecepcionOAdministradora
@@ -21,6 +23,7 @@ from .serializers import (
     ComprobanteSerializer,
     CotizacionSerializer,
     CrearSolicitudSerializer,
+    CredencialGoogleSerializer,
     DarAccesoPortalSerializer,
     EstadoCuentaSerializer,
     FiltroSolicitudesSerializer,
@@ -29,12 +32,14 @@ from .serializers import (
     PedidoPortalDetalleSerializer,
     PedidoPortalSerializer,
     PerfilClienteSerializer,
+    RegistroClienteSerializer,
     ResponderCotizacionSerializer,
     RespuestaCotizacionPersonalSerializer,
     RevisarSolicitudSerializer,
     ServicioReferencialSerializer,
     SolicitudPersonalSerializer,
     SolicitudSerializer,
+    TokensSerializer,
     TomaMedidaPortalSerializer,
 )
 
@@ -306,6 +311,90 @@ class MiFotoSolicitudView(VistaCliente):
         except ERRORES as exc:
             return _respuesta_de_error(exc)
         return Response(ImagenSerializer(datos).data)
+
+
+# --- Cuenta propia del cliente: crear cuenta y Google (08/12/2026) ----------
+
+
+def _error_google_no_disponible() -> Response:
+    return _error(
+        "proveedor_no_disponible",
+        "El acceso con Google no está disponible temporalmente",
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
+
+
+class RegistroClienteView(APIView):
+    """POST /api/v1/auth/registro/ — el cliente crea su cuenta del portal."""
+
+    authentication_classes = []
+    permission_classes = []
+    throttle_classes = [LoginPorIPThrottle, RegistroPorIPThrottle]
+
+    @extend_schema(
+        request=RegistroClienteSerializer,
+        responses={
+            201: TokensSerializer,
+            400: OpenApiResponse(description="Datos o contraseña no válidos"),
+            409: OpenApiResponse(
+                description="El correo ya tiene cuenta o ya está en una ficha del taller"
+            ),
+            429: OpenApiResponse(description="Demasiados intentos"),
+        },
+        description=(
+            "Crea una ficha de cliente nueva y su cuenta del portal. Un correo que "
+            "el taller ya registró en una ficha no se puede reclamar con "
+            "contraseña: hay que entrar con Google (correo verificado) o pedir "
+            "acceso en recepción."
+        ),
+    )
+    def post(self, request):
+        entrada = RegistroClienteSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
+        try:
+            tokens = services.registrar_cliente(**entrada.validated_data)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(tokens, status=status.HTTP_201_CREATED)
+
+
+class LoginGoogleView(APIView):
+    """POST /api/v1/auth/google/ — «Iniciar sesión con Google», solo clientes.
+
+    Si el cliente no tiene cuenta, la crea (ligándola a su ficha si el taller
+    ya la tiene con ese correo verificado por Google).
+    """
+
+    authentication_classes = []
+    permission_classes = []
+    throttle_classes = [LoginPorIPThrottle]
+
+    @extend_schema(
+        request=CredencialGoogleSerializer,
+        responses={
+            200: TokensSerializer,
+            400: OpenApiResponse(description="Formato inválido"),
+            401: OpenApiResponse(description="Credencial Google inválida"),
+            403: OpenApiResponse(description="Google es solo para clientes"),
+            409: OpenApiResponse(description="La ficha ya tiene otra cuenta"),
+            429: OpenApiResponse(description="Demasiados intentos"),
+            503: OpenApiResponse(description="Google no configurado o no responde"),
+        },
+    )
+    def post(self, request):
+        entrada = CredencialGoogleSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
+        try:
+            tokens = services.entrar_con_google(entrada.validated_data["credential"])
+        except usuarios_services.CredencialesInvalidas as exc:
+            return _error("credenciales_invalidas", str(exc), 401)
+        except usuarios_services.ProveedorGoogleNoDisponible:
+            return _error_google_no_disponible()
+        except services.AccesoGoogleSoloClientes as exc:
+            return _error("sin_permiso", str(exc), status.HTTP_403_FORBIDDEN)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(tokens, status=status.HTTP_200_OK)
 
 
 # --- Personal del taller (recepción y administradora) -----------------------

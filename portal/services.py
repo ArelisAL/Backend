@@ -21,6 +21,7 @@ from django.utils import timezone
 from django.utils.html import escape
 
 from clientes import services as clientes_services
+from clientes.models import Cliente
 from flujo import services as flujo_services
 from inventario import services as inventario_services
 from pagos import services as pagos_services
@@ -99,6 +100,112 @@ def dar_acceso_portal(cliente, password_temporal: str | None = None) -> dict:
     except usuarios_services.DatosInvalidos as exc:
         raise DatosInvalidos(str(exc)) from None
     return estado_acceso(cliente)
+
+
+# --- Registro propio del cliente (pedido de Arelis, 08/12/2026) --------------
+#
+# Antes solo recepción daba acceso al portal; ahora el cliente también puede
+# crear su cuenta él mismo («Crear cuenta») o entrar con Google. Google es solo
+# para clientes. Regla de seguridad propuesta (para confirmar con Arelis): una
+# ficha que el taller ya registró con ese correo solo se liga a la cuenta nueva
+# cuando Google verificó el correo; con correo y contraseña (correo sin
+# verificar) se rechaza, para que nadie vea pedidos ajenos escribiendo un correo.
+
+
+class AccesoGoogleSoloClientes(PermissionError):
+    """El correo de Google es de una cuenta del personal (403)."""
+
+
+def _ficha_por_correo(email: str):
+    return Cliente.objects.filter(correo__iexact=email).first()
+
+
+def _nombre_desde_correo(email: str) -> str:
+    return email.split("@", 1)[0][:100] or "Cliente"
+
+
+def registrar_cliente(nombre: str, email: str, password: str) -> dict:
+    """«Crear cuenta» con correo y contraseña: ficha nueva + cuenta del portal.
+
+    - Correo de otra cuenta → Conflicto (409): que inicie sesión o recupere.
+    - Correo de una ficha ya registrada en el taller → Conflicto (409): debe
+      entrar con Google (correo verificado) o pedir acceso en recepción.
+    - Contraseña según SEG-03 → DatosInvalidos (400).
+    Devuelve el par de tokens para entrar de una vez.
+    """
+    nombre = (nombre or "").strip()
+    email = (email or "").strip().lower()
+    if not nombre:
+        raise DatosInvalidos("Escribe tu nombre.")
+    if usuarios_services.Usuario.objects.filter(email=email).exists():
+        raise Conflicto(
+            "Ya existe una cuenta con ese correo. Inicia sesión o recupera tu "
+            "contraseña."
+        )
+    if _ficha_por_correo(email) is not None:
+        raise Conflicto(
+            "Ese correo ya está registrado en el taller. Para proteger tus "
+            "datos, entra con Google usando ese correo o pide acceso en "
+            "recepción."
+        )
+    try:
+        with transaction.atomic():
+            usuario = usuarios_services.registrar_cuenta_cliente(
+                nombre, email, password
+            )
+            ficha = clientes_services.crear_cliente({"nombre": nombre, "correo": email})
+            clientes_services.vincular_usuario(ficha, usuario)
+    except usuarios_services.DatosInvalidos as exc:
+        raise DatosInvalidos(str(exc)) from None
+    except (usuarios_services.CorreoDuplicado, clientes_services.ClienteDuplicado):
+        raise Conflicto("Ya existe una cuenta con ese correo.") from None
+    except clientes_services.DatosClienteInvalidos as exc:
+        raise DatosInvalidos(str(exc)) from None
+    logger.info("Cliente registrado desde el portal")
+    return usuarios_services.emitir_tokens(usuario)
+
+
+def entrar_con_google(credential: str) -> dict:
+    """«Iniciar sesión con Google», solo para clientes.
+
+    - Cuenta de cliente existente y activa → entra.
+    - Cuenta del personal → AccesoGoogleSoloClientes (403).
+    - Sin cuenta: si el taller ya tiene una ficha con ese correo (verificado por
+      Google) y sin cuenta, se crea la cuenta y se liga a esa ficha; si no hay
+      ficha, se crea una ficha nueva con el nombre de Google. Sin contraseña:
+      podrá crearla luego con «Recuperar con Google».
+    Errores de Google (credencial inválida, 503) se propagan desde usuarios.
+    """
+    datos = usuarios_services.verificar_credencial_google(credential)
+    email = datos["email"]
+    try:
+        usuario = usuarios_services.cuenta_de_cliente_para_google(email)
+    except usuarios_services.GoogleSoloClientes as exc:
+        raise AccesoGoogleSoloClientes(str(exc)) from None
+    if usuario is not None:
+        return usuarios_services.emitir_tokens(usuario)
+
+    try:
+        with transaction.atomic():
+            ficha = _ficha_por_correo(email)
+            if ficha is not None and ficha.usuario_id is not None:
+                raise Conflicto(
+                    "Tu ficha ya tiene una cuenta con otro correo. Consulta en "
+                    "recepción."
+                )
+            nombre = datos["nombre"] or (
+                ficha.nombre if ficha else _nombre_desde_correo(email)
+            )
+            usuario = usuarios_services.registrar_cuenta_cliente(nombre, email, None)
+            if ficha is None:
+                ficha = clientes_services.crear_cliente(
+                    {"nombre": nombre, "correo": email}
+                )
+            clientes_services.vincular_usuario(ficha, usuario)
+    except (usuarios_services.CorreoDuplicado, clientes_services.ClienteDuplicado):
+        raise Conflicto("Ya existe una cuenta con ese correo.") from None
+    logger.info("Cliente registrado con Google")
+    return usuarios_services.emitir_tokens(usuario)
 
 
 def quitar_acceso_portal(cliente) -> dict:

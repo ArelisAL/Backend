@@ -28,15 +28,18 @@ ni en commits).
 | `SECRET_KEY` | opcional (hay una clave solo de desarrollo) | **obligatoria** |
 | `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1` (+ IP de la PC para AppMovil) | dominio de la API |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:5173,http://localhost:5174` (por defecto) | dominios de Frontend y AdminWeb |
-| `GOOGLE_OAUTH_CLIENT_ID` | vacío (Google deshabilitado) | Client ID web usado por Frontend/AdminWeb para verificar credenciales Google |
+| `GOOGLE_OAUTH_CLIENT_ID` | vacío (Google deshabilitado) | Client ID web usado por el portal del cliente (Frontend y AppMovil) para verificar credenciales Google |
 
 Con `DEBUG=False` y sin `SECRET_KEY` la API no arranca a propósito.
 
-Para habilitar el login Google, configura el mismo Client ID web en Backend,
-Frontend y AdminWeb. El endpoint `/api/v1/auth/google/` valida la credencial,
-correo verificado y estado activo; solo inicia sesión en cuentas creadas por la
-administración. No hay registro público. Sin el Client ID del Backend responde
-503 y los clientes muestran la opción deshabilitada.
+Google es solo para clientes (08/12/2026). Configura el mismo Client ID web en
+Backend, Frontend y AppMovil. `/api/v1/auth/google/` valida la credencial y el
+correo verificado; rechaza al personal (403: administradora, recepción y
+costura entran con correo y contraseña) y, si el cliente no tiene cuenta, se la
+crea (ligándola a su ficha si el taller ya la tiene con ese correo).
+`/api/v1/auth/registro/` permite al cliente crear su cuenta con correo y
+contraseña; un correo que ya está en una ficha del taller solo se reclama con
+Google. Sin el Client ID del Backend, Google responde 503.
 
 ## Correr en local
 

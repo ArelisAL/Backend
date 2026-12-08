@@ -26,14 +26,6 @@ class LoginSerializer(serializers.Serializer):
     password = serializers.CharField(write_only=True)
 
 
-class LoginGoogleSerializer(serializers.Serializer):
-    """Formato de POST /api/v1/auth/google/: token de identidad, no OAuth code."""
-
-    credential = serializers.CharField(
-        write_only=True, trim_whitespace=True, max_length=8192
-    )
-
-
 class LoginResponseSerializer(serializers.Serializer):
     """Respuesta con el par de tokens (login, refresh, cambio de contraseña)."""
 
