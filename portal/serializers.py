@@ -1,11 +1,12 @@
 """Forma del JSON del portal del cliente (sin reglas de negocio)."""
 
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from pedidos.models import FotoPedido, Pedido
 from servicios.models import Servicio
 
-from .models import RespuestaCotizacion, SolicitudCliente
+from .models import RespuestaCotizacion, SolicitudCliente, SolicitudCuenta
 
 
 class PerfilClienteSerializer(serializers.Serializer):
@@ -279,3 +280,60 @@ class CredencialGoogleSerializer(serializers.Serializer):
 class TokensSerializer(serializers.Serializer):
     access = serializers.CharField()
     refresh = serializers.CharField()
+
+
+class SolicitudEnviadaSerializer(serializers.Serializer):
+    """Respuesta 202: la cuenta quedó pendiente de aprobación de recepción."""
+
+    estado = serializers.CharField()
+    detalle = serializers.CharField()
+
+
+class SolicitudCuentaSerializer(serializers.ModelSerializer):
+    """Solicitud de cuenta del portal, para recepción (08/12/2026)."""
+
+    nombre = serializers.CharField(source="usuario.nombre")
+    correo = serializers.EmailField(source="usuario.email")
+    revisada_por_nombre = serializers.CharField(
+        source="revisada_por.nombre", allow_null=True, default=None
+    )
+    ficha_existente = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SolicitudCuenta
+        fields = [
+            "id",
+            "nombre",
+            "correo",
+            "metodo",
+            "estado",
+            "creada_en",
+            "revisada_en",
+            "revisada_por_nombre",
+            "motivo",
+            "ficha_existente",
+        ]
+        read_only_fields = fields
+
+    @extend_schema_field(serializers.DictField(allow_null=True))
+    def get_ficha_existente(self, solicitud):
+        """Ficha del taller con ese correo, a la que se ligará la cuenta."""
+        from . import services
+
+        if solicitud.estado == SolicitudCuenta.APROBADA:
+            ficha = getattr(solicitud.usuario, "perfil_cliente", None)
+        else:
+            ficha = services.ficha_existente(solicitud)
+        if ficha is None:
+            return None
+        return {"id": ficha.id, "nombre": ficha.nombre, "telefono": ficha.telefono}
+
+
+class FiltroSolicitudesCuentaSerializer(serializers.Serializer):
+    estado = serializers.ChoiceField(choices=SolicitudCuenta.ESTADOS, required=False)
+
+
+class RechazarSolicitudCuentaSerializer(serializers.Serializer):
+    motivo = serializers.CharField(
+        max_length=300, required=False, allow_blank=True, default=""
+    )

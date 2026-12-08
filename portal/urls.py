@@ -63,6 +63,21 @@ urlpatterns = [
     ),
     # Personal del taller (recepción y administradora).
     path(
+        "solicitudes-cuenta/",
+        views.SolicitudesCuentaView.as_view(),
+        name="solicitudes_cuenta",
+    ),
+    path(
+        "solicitudes-cuenta/<int:solicitud_id>/aprobar/",
+        views.AprobarSolicitudCuentaView.as_view(),
+        name="aprobar_solicitud_cuenta",
+    ),
+    path(
+        "solicitudes-cuenta/<int:solicitud_id>/rechazar/",
+        views.RechazarSolicitudCuentaView.as_view(),
+        name="rechazar_solicitud_cuenta",
+    ),
+    path(
         "clientes/<int:cliente_id>/acceso-portal/",
         views.AccesoPortalView.as_view(),
         name="acceso_portal",

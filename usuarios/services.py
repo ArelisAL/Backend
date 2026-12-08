@@ -48,6 +48,39 @@ class CredencialesInvalidas(Exception):
     """Usuario inexistente, inactivo o contraseña incorrecta (401)."""
 
 
+class CuentaEnRevision(Exception):
+    """Cuenta creada por el cliente que recepción aún no aprueba (403)."""
+
+
+class CuentaRechazada(Exception):
+    """Cuenta creada por el cliente que recepción rechazó (403)."""
+
+
+MENSAJE_CUENTA_EN_REVISION = (
+    "Tu cuenta está en revisión. Recepción debe aprobarla antes de que "
+    "puedas entrar; inténtalo más tarde."
+)
+MENSAJE_CUENTA_RECHAZADA = (
+    "Recepción no aprobó tu cuenta. Si crees que es un error, consulta en el taller."
+)
+
+
+def _revisar_solicitud_de_cuenta(usuario: Usuario) -> None:
+    """Cuenta inactiva: si es una cuenta creada por el cliente (portal), explica
+    que está en revisión o rechazada; si no, no dice nada (la vista responde 401).
+
+    Solo se llama cuando ya se probó que la persona es dueña de la cuenta
+    (contraseña correcta o Google), para no revelar datos a terceros.
+    """
+    solicitud = getattr(usuario, "solicitud_cuenta", None)
+    if solicitud is None:
+        return
+    if solicitud.estado == "PENDIENTE":
+        raise CuentaEnRevision(MENSAJE_CUENTA_EN_REVISION)
+    if solicitud.estado == "RECHAZADA":
+        raise CuentaRechazada(MENSAJE_CUENTA_RECHAZADA)
+
+
 class ProveedorGoogleNoDisponible(Exception):
     """La verificación Google no está configurada o no responde (503)."""
 
@@ -127,11 +160,12 @@ def login(email: str, password: str | None) -> dict:
       (SEG-07).
     """
     usuario = _buscar_usuario(email)
-    if (
-        usuario is None
-        or not usuario.activo
-        or not _contrasena_correcta(usuario, password)
-    ):
+    if usuario is None or not _contrasena_correcta(usuario, password):
+        logger.info("Inicio de sesión fallido: credenciales inválidas")
+        raise CredencialesInvalidas("Credenciales inválidas")
+    if not usuario.activo:
+        # Cuenta del portal pendiente o rechazada por recepción (08/12/2026).
+        _revisar_solicitud_de_cuenta(usuario)
         logger.info("Inicio de sesión fallido: credenciales inválidas")
         raise CredencialesInvalidas("Credenciales inválidas")
     return _emitir_tokens(usuario)
@@ -201,6 +235,7 @@ def cuenta_de_cliente_para_google(email: str) -> Usuario | None:
         logger.info("Google rechazado: la cuenta es del personal")
         raise GoogleSoloClientes(MENSAJE_GOOGLE_SOLO_CLIENTES)
     if not usuario.activo:
+        _revisar_solicitud_de_cuenta(usuario)
         logger.info("Verificación Google fallida: cuenta no disponible")
         raise CredencialesInvalidas("Credenciales inválidas")
     return usuario
@@ -619,7 +654,9 @@ def crear_cuenta_cliente(
     return usuario
 
 
-def registrar_cuenta_cliente(nombre: str, email: str, password: str | None) -> Usuario:
+def registrar_cuenta_cliente(
+    nombre: str, email: str, password: str | None, activo: bool = True
+) -> Usuario:
     """El cliente crea su propia cuenta del portal (08/12/2026).
 
     - password=None: entra con Google (correo ya verificado), sin contraseña.
@@ -636,7 +673,7 @@ def registrar_cuenta_cliente(nombre: str, email: str, password: str | None) -> U
         nombre=(nombre or "")[:100],
         rol=ROL_CLIENTE,
         debe_cambiar_contraseña=False,
-        activo=True,
+        activo=activo,
     )
     if password is None:
         usuario.set_unusable_password()

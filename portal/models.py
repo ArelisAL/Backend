@@ -115,3 +115,53 @@ class FotoSolicitud(models.Model):
         ordering = ["creada_en", "id"]
         verbose_name = "foto de solicitud"
         verbose_name_plural = "fotos de solicitudes"
+
+
+class SolicitudCuenta(models.Model):
+    """Cuenta del portal que el cliente creó solo y que recepción debe aprobar.
+
+    Pedido de Arelis (08/12/2026): las cuentas creadas por el propio cliente
+    (con correo y contraseña o con Google) quedan inactivas hasta que recepción
+    o la administradora las aprueban. Al aprobar, la cuenta se liga a la ficha
+    del taller con ese correo o se crea una ficha nueva. Las cuentas que da
+    recepción desde la ficha no pasan por aquí.
+    """
+
+    CORREO = "CORREO"
+    GOOGLE = "GOOGLE"
+    METODOS = [(CORREO, "Correo y contraseña"), (GOOGLE, "Google")]
+
+    PENDIENTE = "PENDIENTE"
+    APROBADA = "APROBADA"
+    RECHAZADA = "RECHAZADA"
+    ESTADOS = [
+        (PENDIENTE, "Pendiente"),
+        (APROBADA, "Aprobada"),
+        (RECHAZADA, "Rechazada"),
+    ]
+
+    usuario = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="solicitud_cuenta",
+    )
+    metodo = models.CharField(max_length=10, choices=METODOS)
+    estado = models.CharField(max_length=10, choices=ESTADOS, default=PENDIENTE)
+    creada_en = models.DateTimeField(auto_now_add=True)
+    revisada_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="solicitudes_cuenta_revisadas",
+        blank=True,
+        null=True,
+    )
+    revisada_en = models.DateTimeField(blank=True, null=True)
+    motivo = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        verbose_name = "solicitud de cuenta"
+        verbose_name_plural = "solicitudes de cuenta"
+        ordering = ["-creada_en", "-id"]
+
+    def __str__(self) -> str:
+        return f"{self.usuario.email}: {self.estado}"

@@ -115,6 +115,10 @@ class LoginView(APIView):
         serializer.is_valid(raise_exception=True)
         try:
             tokens = services.login(**serializer.validated_data)
+        except services.CuentaEnRevision as exc:
+            return _error("cuenta_en_revision", exc, status.HTTP_403_FORBIDDEN)
+        except services.CuentaRechazada as exc:
+            return _error("cuenta_rechazada", exc, status.HTTP_403_FORBIDDEN)
         except services.CredencialesInvalidas as exc:
             return _error("credenciales_invalidas", exc, status.HTTP_401_UNAUTHORIZED)
         return Response(tokens, status=status.HTTP_200_OK)
@@ -163,6 +167,10 @@ class RecuperarConGoogleView(APIView):
             return _error("credenciales_invalidas", exc, status.HTTP_401_UNAUTHORIZED)
         except services.GoogleSoloClientes as exc:
             return _error("sin_permiso", exc, status.HTTP_403_FORBIDDEN)
+        except services.CuentaEnRevision as exc:
+            return _error("cuenta_en_revision", exc, status.HTTP_403_FORBIDDEN)
+        except services.CuentaRechazada as exc:
+            return _error("cuenta_rechazada", exc, status.HTTP_403_FORBIDDEN)
         except services.DatosInvalidos as exc:
             return _error("datos_invalidos", exc, status.HTTP_400_BAD_REQUEST)
         except services.ProveedorGoogleNoDisponible:
