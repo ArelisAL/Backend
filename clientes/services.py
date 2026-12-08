@@ -6,6 +6,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 
 from catalogo import services as catalogo_services
+from usuarios import services as usuarios_services
 
 from .models import Cliente, Medida
 
@@ -109,11 +110,22 @@ def editar_cliente(cliente: Cliente, datos: dict) -> Cliente:
         raise ClienteDuplicado("Cliente ya registrado")
     if cliente.correo and otros.filter(correo__iexact=cliente.correo).exists():
         raise ClienteDuplicado("Cliente ya registrado")
+    if cliente.usuario_id and not cliente.correo:
+        raise DatosClienteInvalidos(
+            "El cliente tiene acceso al portal: quita el acceso antes de borrar su correo."
+        )
     try:
         with transaction.atomic():
             cliente.save(update_fields=["nombre", "telefono", "correo", "genero"])
+            if cliente.usuario_id:
+                # Portal del cliente: el correo de acceso sigue al de la ficha.
+                usuarios_services.cambiar_correo_cuenta_cliente(
+                    cliente.usuario, cliente.correo
+                )
     except IntegrityError as exc:
         raise ClienteDuplicado("Cliente ya registrado") from exc
+    except usuarios_services.CorreoDuplicado as exc:
+        raise ClienteDuplicado("Ese correo ya lo usa otra cuenta") from exc
     return cliente
 
 
@@ -136,6 +148,9 @@ def eliminar_cliente(cliente: Cliente) -> None:
             "No se puede eliminar: el cliente tiene pedidos entregados en su historial."
         )
     with transaction.atomic():
+        if cliente.usuario_id:
+            # Portal del cliente: la cuenta se desactiva (no se borra).
+            usuarios_services.desactivar_cuenta_cliente(cliente.usuario)
         cliente.medidas.all().delete()
         cliente.delete()
 
@@ -251,3 +266,17 @@ def registrar_medida(
             valores_cm=valores_normalizados,
             tomada_por=tomada_por,
         )
+
+
+def vincular_usuario(cliente: Cliente, usuario) -> Cliente:
+    """Liga la cuenta del portal al cliente (portal del cliente, 07/12/2026)."""
+    cliente.usuario = usuario
+    cliente.save(update_fields=["usuario"])
+    return cliente
+
+
+def obtener_cliente_de_usuario(usuario) -> Cliente | None:
+    """Cliente dueño de una cuenta del portal; None si no hay ninguno."""
+    if usuario is None or not getattr(usuario, "pk", None):
+        return None
+    return Cliente.objects.filter(usuario_id=usuario.pk).first()

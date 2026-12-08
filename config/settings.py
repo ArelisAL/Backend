@@ -74,6 +74,32 @@ URL_RESTABLECER_CONTRASENA = os.environ.get(
     "https://fran-costuras-adminweb.vercel.app/restablecer-contrasena",
 ).strip()
 # Vigencia del enlace (segundos). Lo usa el generador de tokens de Django.
+# Portal del cliente (07/12/2026): página del Frontend que recibe el enlace de
+# invitación o recuperación de un cliente.
+URL_RESTABLECER_CONTRASENA_CLIENTE = os.environ.get(
+    "URL_RESTABLECER_CONTRASENA_CLIENTE",
+    "https://fran-costuras-frontend.vercel.app/portal/restablecer-contrasena",
+).strip()
+# Página del portal que se enlaza en los avisos por correo.
+URL_PORTAL_CLIENTE = os.environ.get(
+    "URL_PORTAL_CLIENTE", "https://fran-costuras-frontend.vercel.app/portal"
+).strip()
+# Avisos por correo al cliente cuando cambia el estado de su pedido. Apagados
+# por defecto: se encienden con AVISOS_CLIENTE_CORREO=1 cuando el dominio del
+# remitente esté verificado en Resend.
+AVISOS_CLIENTE_CORREO = os.environ.get("AVISOS_CLIENTE_CORREO", "").strip() in (
+    "1",
+    "true",
+    "True",
+)
+# Texto que acompaña la cotización en el portal. Decisión pendiente (A2.0):
+# impuestos, descuentos, redondeo y anticipo siguen sin definirse.
+PORTAL_NOTA_COTIZACION = os.environ.get(
+    "PORTAL_NOTA_COTIZACION",
+    "Valores referenciales. El taller aún no ha definido impuestos, descuentos "
+    "ni anticipo; cualquier duda, consúltala en recepción.",
+).strip()
+
 PASSWORD_RESET_TIMEOUT = _env_int("PASSWORD_RESET_TIMEOUT", default=30 * 60)
 
 INSTALLED_APPS = [
@@ -97,6 +123,7 @@ INSTALLED_APPS = [
     "inventario",
     "pagos",
     "servicios",
+    "portal",
 ]
 
 MIDDLEWARE = [
@@ -110,6 +137,7 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "config.middleware.BloqueoContrasenaTemporalMiddleware",
+    "config.middleware.SoloPortalParaClientesMiddleware",
 ]
 
 AUTH_USER_MODEL = "usuarios.Usuario"

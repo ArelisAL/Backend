@@ -13,12 +13,16 @@ from django.utils.translation import gettext_lazy as _
 ROL_ADMINISTRADORA = "administradora"
 ROL_RECEPCIONISTA = "recepcionista"
 ROL_COSTURERA = "costurera"
+# Portal del cliente (07/12/2026): cuenta ligada a un Cliente; solo ve sus datos.
+ROL_CLIENTE = "cliente"
 
 ROL_CHOICES = [
     (ROL_ADMINISTRADORA, "Administradora"),
     (ROL_RECEPCIONISTA, "Recepcionista"),
     (ROL_COSTURERA, "Costurera"),
+    (ROL_CLIENTE, "Cliente"),
 ]
+ROLES_PERSONAL = (ROL_ADMINISTRADORA, ROL_RECEPCIONISTA, ROL_COSTURERA)
 
 
 class UsuarioManager(BaseUserManager):
