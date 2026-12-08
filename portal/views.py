@@ -263,7 +263,10 @@ class MisSolicitudesView(VistaCliente):
         request={"multipart/form-data": CrearSolicitudSerializer},
         responses={
             201: SolicitudSerializer,
-            400: OpenApiResponse(description="Datos o foto inválidos"),
+            400: OpenApiResponse(
+                description="Datos inválidos, más de 5 imágenes, imagen mayor de "
+                "2 MB o no JPG/PNG/WebP, o cotización sin imágenes"
+            ),
         },
     )
     def post(self, request):
@@ -274,12 +277,16 @@ class MisSolicitudesView(VistaCliente):
                 "Elige el tipo de solicitud y cuéntanos qué necesitas.",
                 status.HTTP_400_BAD_REQUEST,
             )
-        archivo = entrada.validated_data.pop("foto", None)
-        contenido = archivo.read() if archivo else None
+        archivos = list(entrada.validated_data.pop("fotos", []) or [])
+        unica = entrada.validated_data.pop("foto", None)
+        if unica:
+            archivos.insert(0, unica)
+        contenidos = [archivo.read() for archivo in archivos]
         try:
             solicitud = services.crear_solicitud(
-                self.cliente(request), entrada.validated_data, contenido
+                self.cliente(request), entrada.validated_data, contenidos
             )
+            solicitud = services.obtener_solicitud(solicitud.pk)
         except ERRORES as exc:
             return _respuesta_de_error(exc)
         return Response(
@@ -289,12 +296,12 @@ class MisSolicitudesView(VistaCliente):
 
 class MiFotoSolicitudView(VistaCliente):
     @extend_schema(responses={200: ImagenSerializer, 404: R404})
-    def get(self, request, solicitud_id: int):
+    def get(self, request, solicitud_id: int, foto_id: int | None = None):
         try:
             solicitud = services.obtener_solicitud_de(
                 self.cliente(request), solicitud_id
             )
-            datos = services.foto_solicitud(solicitud)
+            datos = services.foto_solicitud(solicitud, foto_id)
         except ERRORES as exc:
             return _respuesta_de_error(exc)
         return Response(ImagenSerializer(datos).data)
@@ -364,7 +371,10 @@ class SolicitudesPersonalView(APIView):
         return _paginar(
             request,
             self,
-            services.listar_solicitudes(filtro.validated_data.get("estado")),
+            services.listar_solicitudes(
+                filtro.validated_data.get("estado"),
+                filtro.validated_data.get("tipo"),
+            ),
             SolicitudPersonalSerializer,
         )
 
@@ -373,9 +383,11 @@ class SolicitudFotoPersonalView(APIView):
     permission_classes = [EsRecepcionOAdministradora]
 
     @extend_schema(responses={200: ImagenSerializer, 404: R404})
-    def get(self, request, solicitud_id: int):
+    def get(self, request, solicitud_id: int, foto_id: int | None = None):
         try:
-            datos = services.foto_solicitud(services.obtener_solicitud(solicitud_id))
+            datos = services.foto_solicitud(
+                services.obtener_solicitud(solicitud_id), foto_id
+            )
         except ERRORES as exc:
             return _respuesta_de_error(exc)
         return Response(ImagenSerializer(datos).data)
@@ -406,6 +418,7 @@ class RevisarSolicitudView(APIView):
                 entrada.validated_data["decision"],
                 entrada.validated_data["respuesta"],
                 request.user,
+                entrada.validated_data.get("monto_cotizado"),
             )
         except ERRORES as exc:
             return _respuesta_de_error(exc)

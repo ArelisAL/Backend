@@ -49,6 +49,11 @@ urlpatterns = [
     ),
     path("portal/solicitudes/", views.MisSolicitudesView.as_view(), name="solicitudes"),
     path(
+        "portal/solicitudes/<int:solicitud_id>/fotos/<int:foto_id>/",
+        views.MiFotoSolicitudView.as_view(),
+        name="solicitud_foto_id",
+    ),
+    path(
         "portal/solicitudes/<int:solicitud_id>/foto/",
         views.MiFotoSolicitudView.as_view(),
         name="solicitud_foto",
@@ -63,6 +68,11 @@ urlpatterns = [
         "solicitudes-cliente/",
         views.SolicitudesPersonalView.as_view(),
         name="solicitudes_personal",
+    ),
+    path(
+        "solicitudes-cliente/<int:solicitud_id>/fotos/<int:foto_id>/",
+        views.SolicitudFotoPersonalView.as_view(),
+        name="solicitud_foto_personal_id",
     ),
     path(
         "solicitudes-cliente/<int:solicitud_id>/foto/",

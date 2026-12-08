@@ -159,8 +159,17 @@ class ServicioReferencialSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class FotoSolicitudSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    creada_en = serializers.DateTimeField()
+
+
 class SolicitudSerializer(serializers.ModelSerializer):
     tiene_foto = serializers.SerializerMethodField()
+    fotos = FotoSolicitudSerializer(many=True, read_only=True)
+    servicio_nombre = serializers.CharField(
+        source="servicio.nombre", allow_null=True, default=None, read_only=True
+    )
 
     class Meta:
         model = SolicitudCliente
@@ -174,11 +183,15 @@ class SolicitudSerializer(serializers.ModelSerializer):
             "revisada_en",
             "creada_en",
             "tiene_foto",
+            "fotos",
+            "servicio",
+            "servicio_nombre",
+            "monto_cotizado",
         ]
         read_only_fields = fields
 
     def get_tiene_foto(self, obj) -> bool:
-        return bool(obj.foto_tipo)
+        return len(obj.fotos.all()) > 0
 
 
 class SolicitudPersonalSerializer(SolicitudSerializer):
@@ -199,6 +212,9 @@ class CrearSolicitudSerializer(serializers.Serializer):
     tipo = serializers.ChoiceField(choices=SolicitudCliente.TIPOS)
     descripcion = serializers.CharField(max_length=1000)
     fecha_preferida = serializers.DateField(required=False, allow_null=True)
+    servicio = serializers.IntegerField(required=False, allow_null=True)
+    # Varias imágenes en el campo repetido «fotos»; «foto» (una) se conserva.
+    fotos = serializers.ListField(child=serializers.FileField(), required=False)
     foto = serializers.FileField(required=False, allow_null=True)
 
 
@@ -212,10 +228,15 @@ class RevisarSolicitudSerializer(serializers.Serializer):
     respuesta = serializers.CharField(
         max_length=500, required=False, allow_blank=True, default=""
     )
+    # Solo al aprobar una solicitud de cotización; la regla está en services.
+    monto_cotizado = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, default=None
+    )
 
 
 class FiltroSolicitudesSerializer(serializers.Serializer):
     estado = serializers.ChoiceField(choices=SolicitudCliente.ESTADOS, required=False)
+    tipo = serializers.ChoiceField(choices=SolicitudCliente.TIPOS, required=False)
 
 
 class AccesoPortalSerializer(serializers.Serializer):

@@ -12,10 +12,11 @@ respuesta del cliente para que recepción la vea.
 
 import base64
 import logging
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Prefetch
 from django.utils import timezone
 from django.utils.html import escape
 
@@ -29,7 +30,7 @@ from servicios import services as servicios_services
 from usuarios import correo
 from usuarios import services as usuarios_services
 
-from .models import RespuestaCotizacion, SolicitudCliente
+from .models import FotoSolicitud, RespuestaCotizacion, SolicitudCliente
 
 logger = logging.getLogger("usuarios")
 
@@ -341,40 +342,70 @@ def catalogo_referencial():
     ]
 
 
-# --- Solicitudes de cita o pedido nuevo -------------------------------------
+# --- Solicitudes de cita, pedido nuevo o cotización -------------------------
+
+MAX_FOTOS_SOLICITUD = 5
 
 
-def _validar_foto(contenido: bytes | None) -> str:
-    if not contenido:
-        return ""
+def _validar_foto(contenido: bytes) -> str:
     if len(contenido) > MAX_BYTES_FOTO_SOLICITUD:
-        raise DatosInvalidos("La foto no puede superar 2 MB.")
+        raise DatosInvalidos("Cada imagen puede pesar hasta 2 MB.")
     try:
         return inventario_services.tipo_de_imagen(contenido)
     except inventario_services.DatosInventarioInvalidos:
-        raise DatosInvalidos("La foto debe ser JPG, PNG o WebP.") from None
+        raise DatosInvalidos("Las imágenes deben ser JPG, PNG o WebP.") from None
 
 
-def crear_solicitud(cliente, datos: dict, foto: bytes | None) -> SolicitudCliente:
+def crear_solicitud(cliente, datos: dict, fotos: list[bytes]) -> SolicitudCliente:
+    """Cita, pedido nuevo o solicitud de cotización (con imágenes del diseño).
+
+    - Hasta 5 imágenes JPG/PNG/WebP de 2 MB; la cotización exige al menos una.
+    - El servicio del catálogo es opcional y debe estar activo.
+    """
     descripcion = (datos.get("descripcion") or "").strip()
     if not descripcion:
         raise DatosInvalidos("Cuéntanos qué necesitas.")
     fecha = datos.get("fecha_preferida")
     if fecha and fecha < timezone.localdate():
         raise DatosInvalidos("La fecha preferida no puede ser anterior a hoy.")
-    tipo_foto = _validar_foto(foto)
-    return SolicitudCliente.objects.create(
-        cliente=cliente,
-        tipo=datos["tipo"],
-        descripcion=descripcion[:1000],
-        fecha_preferida=fecha,
-        foto=foto or None,
-        foto_tipo=tipo_foto,
+    fotos = [contenido for contenido in fotos if contenido]
+    if len(fotos) > MAX_FOTOS_SOLICITUD:
+        raise DatosInvalidos(f"Puedes enviar hasta {MAX_FOTOS_SOLICITUD} imágenes.")
+    if datos["tipo"] == SolicitudCliente.COTIZACION and not fotos:
+        raise DatosInvalidos("Adjunta al menos una imagen del diseño que deseas.")
+    tipos = [_validar_foto(contenido) for contenido in fotos]
+    servicio = None
+    servicio_id = datos.get("servicio")
+    if servicio_id:
+        try:
+            servicio = servicios_services.obtener_servicio(servicio_id)
+        except servicios_services.ServicioNoEncontrado:
+            servicio = None
+        if servicio is None or not servicio.activo:
+            raise DatosInvalidos("El servicio elegido no está disponible.")
+    with transaction.atomic():
+        solicitud = SolicitudCliente.objects.create(
+            cliente=cliente,
+            tipo=datos["tipo"],
+            descripcion=descripcion[:1000],
+            fecha_preferida=fecha,
+            servicio=servicio,
+        )
+        for contenido, tipo in zip(fotos, tipos, strict=True):
+            FotoSolicitud.objects.create(
+                solicitud=solicitud, imagen=contenido, imagen_tipo=tipo
+            )
+    return solicitud
+
+
+def _con_fotos(consulta):
+    return consulta.select_related("cliente", "servicio").prefetch_related(
+        Prefetch("fotos", queryset=FotoSolicitud.objects.defer("imagen"))
     )
 
 
 def listar_solicitudes_de(cliente):
-    return SolicitudCliente.objects.filter(cliente=cliente).defer("foto")
+    return _con_fotos(SolicitudCliente.objects.filter(cliente=cliente))
 
 
 def obtener_solicitud_de(cliente, solicitud_id: int) -> SolicitudCliente:
@@ -386,41 +417,60 @@ def obtener_solicitud_de(cliente, solicitud_id: int) -> SolicitudCliente:
     return solicitud
 
 
-def foto_solicitud(solicitud) -> dict:
-    if not solicitud.foto:
-        raise NoEncontrado("La solicitud no tiene foto.")
-    codificada = base64.b64encode(bytes(solicitud.foto)).decode("ascii")
+def foto_solicitud(solicitud, foto_id: int | None = None) -> dict:
+    """Imagen de la solicitud como data URL; sin id, la primera."""
+    fotos = FotoSolicitud.objects.filter(solicitud=solicitud)
+    foto = fotos.filter(pk=foto_id).first() if foto_id else fotos.first()
+    if foto is None:
+        raise NoEncontrado("La imagen no existe.")
+    codificada = base64.b64encode(bytes(foto.imagen)).decode("ascii")
     return {
-        "imagen": f"data:{solicitud.foto_tipo};base64,{codificada}",
-        "tipo": solicitud.foto_tipo,
+        "imagen": f"data:{foto.imagen_tipo};base64,{codificada}",
+        "tipo": foto.imagen_tipo,
     }
 
 
-def listar_solicitudes(estado: str | None = None):
-    solicitudes = SolicitudCliente.objects.select_related("cliente").defer("foto")
+def listar_solicitudes(estado: str | None = None, tipo: str | None = None):
+    solicitudes = _con_fotos(SolicitudCliente.objects.all())
     if estado:
         solicitudes = solicitudes.filter(estado=estado)
+    if tipo:
+        solicitudes = solicitudes.filter(tipo=tipo)
     return solicitudes
 
 
 def obtener_solicitud(solicitud_id: int) -> SolicitudCliente:
-    solicitud = (
-        SolicitudCliente.objects.select_related("cliente")
-        .filter(pk=solicitud_id)
-        .first()
-    )
+    solicitud = _con_fotos(SolicitudCliente.objects.filter(pk=solicitud_id)).first()
     if solicitud is None:
         raise NoEncontrado("La solicitud no existe.")
     return solicitud
 
 
+def _monto_cotizado(valor) -> Decimal | None:
+    if valor in (None, ""):
+        return None
+    try:
+        monto = Decimal(str(valor))
+    except (InvalidOperation, ValueError):
+        raise DatosInvalidos("El monto cotizado debe ser un número.") from None
+    if not monto.is_finite() or monto <= 0 or monto.quantize(Decimal("0.01")) != monto:
+        raise DatosInvalidos(
+            "El monto cotizado debe ser mayor que cero y tener hasta dos decimales."
+        )
+    return monto
+
+
 def revisar_solicitud(
-    solicitud_id: int, decision: str, respuesta: str, actor
+    solicitud_id: int, decision: str, respuesta: str, actor, monto_cotizado=None
 ) -> SolicitudCliente:
     """Recepción o administración aprueba o rechaza. Aprobar NO crea el pedido:
-    recepción lo registra como siempre, con prenda, fecha y prendas cotizadas."""
+    recepción lo registra como siempre, con prenda, fecha y prendas cotizadas.
+
+    En una solicitud de cotización, al aprobar, recepción puede escribir el
+    monto que cotiza (lo decide ella; el sistema no lo calcula)."""
     if decision not in (SolicitudCliente.APROBADA, SolicitudCliente.RECHAZADA):
         raise DatosInvalidos("La decisión debe ser APROBADA o RECHAZADA.")
+    monto = _monto_cotizado(monto_cotizado)
     with transaction.atomic():
         solicitud = (
             SolicitudCliente.objects.select_for_update().filter(pk=solicitud_id).first()
@@ -429,12 +479,26 @@ def revisar_solicitud(
             raise NoEncontrado("La solicitud no existe.")
         if solicitud.estado != SolicitudCliente.PENDIENTE:
             raise Conflicto("La solicitud ya fue revisada.")
+        if monto is not None and (
+            solicitud.tipo != SolicitudCliente.COTIZACION
+            or decision != SolicitudCliente.APROBADA
+        ):
+            raise DatosInvalidos(
+                "El monto solo se indica al aprobar una solicitud de cotización."
+            )
+        solicitud.monto_cotizado = monto
         solicitud.estado = decision
         solicitud.respuesta = (respuesta or "").strip()[:500]
         solicitud.revisada_por = actor
         solicitud.revisada_en = timezone.now()
         solicitud.save(
-            update_fields=["estado", "respuesta", "revisada_por", "revisada_en"]
+            update_fields=[
+                "estado",
+                "respuesta",
+                "monto_cotizado",
+                "revisada_por",
+                "revisada_en",
+            ]
         )
     return obtener_solicitud(solicitud_id)
 

@@ -43,7 +43,14 @@ class RespuestaCotizacion(models.Model):
 class SolicitudCliente(models.Model):
     CITA = "CITA"
     NUEVO_PEDIDO = "NUEVO_PEDIDO"
-    TIPOS = [(CITA, "Cita"), (NUEVO_PEDIDO, "Nuevo pedido")]
+    # Pedido de Arelis (08/12/2026): el cliente envía las imágenes del diseño
+    # que desea para que recepción lo cotice.
+    COTIZACION = "COTIZACION"
+    TIPOS = [
+        (CITA, "Cita"),
+        (NUEVO_PEDIDO, "Nuevo pedido"),
+        (COTIZACION, "Solicitud de cotización"),
+    ]
 
     PENDIENTE = "PENDIENTE"
     APROBADA = "APROBADA"
@@ -60,12 +67,20 @@ class SolicitudCliente(models.Model):
     tipo = models.CharField(max_length=15, choices=TIPOS)
     descripcion = models.TextField(max_length=1000)
     fecha_preferida = models.DateField(blank=True, null=True)
-    # Foto de referencia privada: en la base de datos (Vercel no guarda
-    # archivos) y solo se entrega con sesión.
-    foto = models.BinaryField(blank=True, null=True, editable=False)
-    foto_tipo = models.CharField(max_length=20, blank=True)
+    # Servicio del catálogo que le interesa (opcional).
+    servicio = models.ForeignKey(
+        "servicios.Servicio",
+        on_delete=models.PROTECT,
+        related_name="solicitudes_cliente",
+        blank=True,
+        null=True,
+    )
     estado = models.CharField(max_length=10, choices=ESTADOS, default=PENDIENTE)
     respuesta = models.CharField(max_length=500, blank=True)
+    # Importe que recepción escribe al cotizar el diseño (no lo calcula el sistema).
+    monto_cotizado = models.DecimalField(
+        max_digits=10, decimal_places=2, blank=True, null=True
+    )
     revisada_por = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -83,3 +98,20 @@ class SolicitudCliente(models.Model):
 
     def __str__(self) -> str:
         return f"Solicitud {self.pk} · {self.tipo}"
+
+
+class FotoSolicitud(models.Model):
+    """Imagen de referencia o del diseño. Privada: en la base de datos (Vercel
+    no guarda archivos) y solo se entrega con sesión."""
+
+    solicitud = models.ForeignKey(
+        SolicitudCliente, on_delete=models.CASCADE, related_name="fotos"
+    )
+    imagen = models.BinaryField(editable=False)
+    imagen_tipo = models.CharField(max_length=20)
+    creada_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["creada_en", "id"]
+        verbose_name = "foto de solicitud"
+        verbose_name_plural = "fotos de solicitudes"
