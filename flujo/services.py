@@ -56,7 +56,16 @@ def cambiar_estado(codigo: str, usuario, confirmar: bool):
             estado_nuevo=nuevo,
             usuario=usuario,
         )
+        # Portal del cliente (07/12/2026): aviso por correo después de confirmar
+        # la transacción, para no avisar de un cambio que se deshizo.
+        transaction.on_commit(lambda: _avisar_cliente(pedido.pk, nuevo), robust=True)
         return pedido, historial
+
+
+def _avisar_cliente(pedido_id: int, estado_nuevo: str) -> None:
+    from portal import services as portal_services
+
+    portal_services.avisar_cambio_estado(pedido_id, estado_nuevo)
 
 
 def listar_historial(pedido):

@@ -65,3 +65,35 @@ class BloqueoContrasenaTemporalMiddleware:
             # Token inválido, vencido o de usuario inactivo: la vista responde 401.
             return None
         return autenticado[0] if autenticado else None
+
+
+# Portal del cliente (07/12/2026): un usuario con rol «cliente» solo puede usar
+# la autenticación y las rutas del portal. Es una segunda barrera además de los
+# permisos de cada vista: si una vista nueva olvida declarar su rol, el cliente
+# igual recibe 403.
+PREFIJOS_PERMITIDOS_CLIENTE = ("/api/v1/auth/", "/api/v1/portal/")
+
+
+class SoloPortalParaClientesMiddleware:
+    """Bloquea con 403 toda ruta de la API fuera del portal para el rol cliente."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        ruta = request.path
+        if ruta.startswith("/api/v1/") and not ruta.startswith(
+            PREFIJOS_PERMITIDOS_CLIENTE
+        ):
+            usuario = getattr(request, "user", None)
+            if not getattr(usuario, "is_authenticated", False):
+                usuario = BloqueoContrasenaTemporalMiddleware._usuario_jwt(request)
+            if getattr(usuario, "rol", None) == "cliente":
+                return JsonResponse(
+                    {
+                        "error": "sin_permiso",
+                        "detalle": "Tu cuenta de cliente solo accede a tu portal.",
+                    },
+                    status=403,
+                )
+        return self.get_response(request)
