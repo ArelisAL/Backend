@@ -42,9 +42,10 @@ class TestAuthEndpoints:
 
     @pytest.mark.django_db
     @override_settings(GOOGLE_OAUTH_CLIENT_ID="fran-web-client-id")
-    def test_login_google_entrega_tokens_a_cuenta_existente(
+    def test_login_google_rechaza_al_personal(
         self, client, usuario_recepcionista, monkeypatch
     ):
+        """Google es solo para clientes (08/12/2026): el personal usa contraseña."""
         from usuarios import services
 
         monkeypatch.setattr(
@@ -58,28 +59,10 @@ class TestAuthEndpoints:
         respuesta = client.post(
             "/api/v1/auth/google/", {"credential": "token-ficticio"}, format="json"
         )
-        assert respuesta.status_code == 200
-        assert respuesta.json()["access"]
-        assert respuesta.json()["refresh"]
-
-    @pytest.mark.django_db
-    @override_settings(GOOGLE_OAUTH_CLIENT_ID="fran-web-client-id")
-    def test_login_google_rechaza_cuenta_no_registrada(self, client, monkeypatch):
-        from usuarios import services
-
-        monkeypatch.setattr(
-            services.id_token,
-            "verify_oauth2_token",
-            lambda *args, **kwargs: {
-                "email": "no-registrada@example.com",
-                "email_verified": True,
-            },
-        )
-        respuesta = client.post(
-            "/api/v1/auth/google/", {"credential": "token-ficticio"}, format="json"
-        )
-        assert respuesta.status_code == 401
-        assert respuesta.json()["error"] == "credenciales_invalidas"
+        assert respuesta.status_code == 403
+        assert respuesta.json()["error"] == "sin_permiso"
+        assert "solo para clientes" in respuesta.json()["detalle"]
+        assert "access" not in respuesta.json()
 
     @pytest.mark.django_db
     @override_settings(GOOGLE_OAUTH_CLIENT_ID="fran-web-client-id")
@@ -226,3 +209,93 @@ class TestAuthEndpoints:
             format="json",
         )
         assert respuesta.status_code == 401
+
+
+# --- Recuperar contraseña con Google (08/12/2026) ---------------------------
+
+RUTA_RECUPERAR_GOOGLE = "/api/v1/auth/google/recuperar-contrasena/"
+
+
+def _google_dice(monkeypatch, email, verificado=True):
+    from usuarios import services
+
+    monkeypatch.setattr(
+        services.id_token,
+        "verify_oauth2_token",
+        lambda credential, request, audience: {
+            "email": email,
+            "email_verified": verificado,
+        },
+    )
+
+
+@pytest.mark.django_db
+@override_settings(GOOGLE_OAUTH_CLIENT_ID="fran-web-client-id")
+def test_recuperar_con_google_quita_cambio_pendiente_y_cierra_sesiones(
+    client, monkeypatch
+):
+    from rest_framework_simplejwt.tokens import RefreshToken
+
+    from usuarios.models import Usuario
+
+    cuenta = Usuario.objects.create_user(
+        email="cliente.google@correo.test",
+        password="Temporal-Hilo-2026",
+        nombre="Cliente Google",
+        rol="cliente",
+        debe_cambiar_contraseña=True,
+    )
+    sesion = RefreshToken.for_user(cuenta)
+    _google_dice(monkeypatch, cuenta.email)
+    respuesta = client.post(
+        RUTA_RECUPERAR_GOOGLE,
+        {"credential": "token-ficticio", "nueva_contrasena": "Dedal-Lila-2026"},
+        format="json",
+    )
+    assert respuesta.status_code == 200, respuesta.json()
+    cuenta.refresh_from_db()
+    assert cuenta.check_password("Dedal-Lila-2026")
+    assert cuenta.debe_cambiar_contraseña is False
+    refresco = client.post(
+        "/api/v1/auth/refresh/", {"refresh": str(sesion)}, format="json"
+    )
+    assert refresco.status_code == 401
+
+
+@pytest.mark.django_db
+@override_settings(GOOGLE_OAUTH_CLIENT_ID="fran-web-client-id")
+def test_recuperar_con_google_reglas(client, monkeypatch, usuario_recepcionista):
+    cuerpo = {"credential": "token-ficticio", "nueva_contrasena": "Dedal-Lila-2026"}
+    # Google es solo para clientes: el personal (incluida la administradora,
+    # que recupera con el enlace por correo) recibe 403.
+    from usuarios.models import Usuario
+
+    admin = Usuario.objects.create_user(
+        email="admin.google@correo.test",
+        password="Temporal-Hilo-2026",
+        nombre="Admin",
+        rol="administradora",
+    )
+    for correo in (usuario_recepcionista.email, admin.email):
+        _google_dice(monkeypatch, correo)
+        respuesta = client.post(RUTA_RECUPERAR_GOOGLE, cuerpo, format="json")
+        assert respuesta.status_code == 403
+        assert "solo para clientes" in respuesta.json()["detalle"]
+    admin.refresh_from_db()
+    assert admin.check_password("Temporal-Hilo-2026")
+    # Correo sin cuenta o no verificado → 401 sin revelar nada.
+    _google_dice(monkeypatch, "nadie@correo.test")
+    assert client.post(RUTA_RECUPERAR_GOOGLE, cuerpo, format="json").status_code == 401
+    _google_dice(monkeypatch, usuario_recepcionista.email, verificado=False)
+    assert client.post(RUTA_RECUPERAR_GOOGLE, cuerpo, format="json").status_code == 401
+
+
+@pytest.mark.django_db
+@override_settings(GOOGLE_OAUTH_CLIENT_ID="")
+def test_recuperar_con_google_sin_configuracion_devuelve_503(client):
+    respuesta = client.post(
+        RUTA_RECUPERAR_GOOGLE,
+        {"credential": "token-ficticio", "nueva_contrasena": "Dedal-Lila-2026"},
+        format="json",
+    )
+    assert respuesta.status_code == 503

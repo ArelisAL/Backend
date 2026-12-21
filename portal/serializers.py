@@ -1,11 +1,12 @@
 """Forma del JSON del portal del cliente (sin reglas de negocio)."""
 
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from pedidos.models import FotoPedido, Pedido
 from servicios.models import Servicio
 
-from .models import RespuestaCotizacion, SolicitudCliente
+from .models import RespuestaCotizacion, SolicitudCliente, SolicitudCuenta
 
 
 class PerfilClienteSerializer(serializers.Serializer):
@@ -242,5 +243,97 @@ class FiltroSolicitudesSerializer(serializers.Serializer):
 class AccesoPortalSerializer(serializers.Serializer):
     tiene_acceso = serializers.BooleanField()
     correo = serializers.EmailField(allow_null=True)
-    contrasena_creada = serializers.BooleanField()
-    correo_enviado = serializers.BooleanField(required=False)
+    tiene_contrasena = serializers.BooleanField()
+    debe_cambiar_contrasena = serializers.BooleanField()
+
+
+class DarAccesoPortalSerializer(serializers.Serializer):
+    """Contraseña temporal opcional que recepción entrega en persona."""
+
+    password_temporal = serializers.CharField(
+        max_length=128,
+        trim_whitespace=False,
+        write_only=True,
+        required=False,
+        allow_blank=True,
+    )
+
+
+class RegistroClienteSerializer(serializers.Serializer):
+    """«Crear cuenta» del portal: el cliente se registra solo (08/12/2026)."""
+
+    nombre = serializers.CharField(max_length=100)
+    email = serializers.EmailField()
+    password = serializers.CharField(
+        max_length=128, trim_whitespace=False, write_only=True
+    )
+
+
+class CredencialGoogleSerializer(serializers.Serializer):
+    """Token de identidad de Google (no OAuth code)."""
+
+    credential = serializers.CharField(
+        write_only=True, trim_whitespace=True, max_length=8192
+    )
+
+
+class TokensSerializer(serializers.Serializer):
+    access = serializers.CharField()
+    refresh = serializers.CharField()
+
+
+class SolicitudEnviadaSerializer(serializers.Serializer):
+    """Respuesta 202: la cuenta quedó pendiente de aprobación de recepción."""
+
+    estado = serializers.CharField()
+    detalle = serializers.CharField()
+
+
+class SolicitudCuentaSerializer(serializers.ModelSerializer):
+    """Solicitud de cuenta del portal, para recepción (08/12/2026)."""
+
+    nombre = serializers.CharField(source="usuario.nombre")
+    correo = serializers.EmailField(source="usuario.email")
+    revisada_por_nombre = serializers.CharField(
+        source="revisada_por.nombre", allow_null=True, default=None
+    )
+    ficha_existente = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SolicitudCuenta
+        fields = [
+            "id",
+            "nombre",
+            "correo",
+            "metodo",
+            "estado",
+            "creada_en",
+            "revisada_en",
+            "revisada_por_nombre",
+            "motivo",
+            "ficha_existente",
+        ]
+        read_only_fields = fields
+
+    @extend_schema_field(serializers.DictField(allow_null=True))
+    def get_ficha_existente(self, solicitud):
+        """Ficha del taller con ese correo, a la que se ligará la cuenta."""
+        from . import services
+
+        if solicitud.estado == SolicitudCuenta.APROBADA:
+            ficha = getattr(solicitud.usuario, "perfil_cliente", None)
+        else:
+            ficha = services.ficha_existente(solicitud)
+        if ficha is None:
+            return None
+        return {"id": ficha.id, "nombre": ficha.nombre, "telefono": ficha.telefono}
+
+
+class FiltroSolicitudesCuentaSerializer(serializers.Serializer):
+    estado = serializers.ChoiceField(choices=SolicitudCuenta.ESTADOS, required=False)
+
+
+class RechazarSolicitudCuentaSerializer(serializers.Serializer):
+    motivo = serializers.CharField(
+        max_length=300, required=False, allow_blank=True, default=""
+    )

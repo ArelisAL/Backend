@@ -12,6 +12,8 @@ from rest_framework.settings import api_settings
 from rest_framework.views import APIView
 
 from clientes import services as clientes_services
+from usuarios import services as usuarios_services
+from usuarios.throttles import LoginPorIPThrottle, RegistroPorIPThrottle
 
 from . import services
 from .permissions import EsCliente, EsRecepcionOAdministradora
@@ -21,19 +23,27 @@ from .serializers import (
     ComprobanteSerializer,
     CotizacionSerializer,
     CrearSolicitudSerializer,
+    CredencialGoogleSerializer,
+    DarAccesoPortalSerializer,
     EstadoCuentaSerializer,
+    FiltroSolicitudesCuentaSerializer,
     FiltroSolicitudesSerializer,
     FotoPortalSerializer,
     ImagenSerializer,
     PedidoPortalDetalleSerializer,
     PedidoPortalSerializer,
     PerfilClienteSerializer,
+    RechazarSolicitudCuentaSerializer,
+    RegistroClienteSerializer,
     ResponderCotizacionSerializer,
     RespuestaCotizacionPersonalSerializer,
     RevisarSolicitudSerializer,
     ServicioReferencialSerializer,
+    SolicitudCuentaSerializer,
+    SolicitudEnviadaSerializer,
     SolicitudPersonalSerializer,
     SolicitudSerializer,
+    TokensSerializer,
     TomaMedidaPortalSerializer,
 )
 
@@ -294,6 +304,41 @@ class MisSolicitudesView(VistaCliente):
         )
 
 
+class MiSolicitudView(VistaCliente):
+    @extend_schema(
+        responses={
+            204: OpenApiResponse(description="Solicitud cancelada"),
+            404: R404,
+            409: OpenApiResponse(description="Recepción ya la revisó"),
+        }
+    )
+    def delete(self, request, solicitud_id: int):
+        try:
+            services.cancelar_solicitud(self.cliente(request), solicitud_id)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class CompletarSolicitudView(VistaCliente):
+    @extend_schema(
+        request=None,
+        responses={
+            200: SolicitudSerializer,
+            404: R404,
+            409: OpenApiResponse(description="La solicitud no está aprobada"),
+        },
+    )
+    def post(self, request, solicitud_id: int):
+        try:
+            solicitud = services.completar_solicitud(
+                self.cliente(request), solicitud_id
+            )
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(SolicitudSerializer(solicitud).data)
+
+
 class MiFotoSolicitudView(VistaCliente):
     @extend_schema(responses={200: ImagenSerializer, 404: R404})
     def get(self, request, solicitud_id: int, foto_id: int | None = None):
@@ -307,11 +352,102 @@ class MiFotoSolicitudView(VistaCliente):
         return Response(ImagenSerializer(datos).data)
 
 
+# --- Cuenta propia del cliente: crear cuenta y Google (08/12/2026) ----------
+
+
+def _error_google_no_disponible() -> Response:
+    return _error(
+        "proveedor_no_disponible",
+        "El acceso con Google no está disponible temporalmente",
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
+
+
+class RegistroClienteView(APIView):
+    """POST /api/v1/auth/registro/ — el cliente crea su cuenta del portal."""
+
+    authentication_classes = []
+    permission_classes = []
+    throttle_classes = [LoginPorIPThrottle, RegistroPorIPThrottle]
+
+    @extend_schema(
+        request=RegistroClienteSerializer,
+        responses={
+            202: SolicitudEnviadaSerializer,
+            400: OpenApiResponse(description="Datos o contraseña no válidos"),
+            409: OpenApiResponse(
+                description="El correo ya tiene cuenta o ya está en una ficha del taller"
+            ),
+            429: OpenApiResponse(description="Demasiados intentos"),
+        },
+        description=(
+            "Crea la cuenta del portal INACTIVA y una solicitud pendiente: el "
+            "cliente entra cuando recepción o la administradora la aprueba (202, "
+            "sin tokens)."
+        ),
+    )
+    def post(self, request):
+        entrada = RegistroClienteSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
+        try:
+            respuesta = services.registrar_cliente(**entrada.validated_data)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(respuesta, status=status.HTTP_202_ACCEPTED)
+
+
+class LoginGoogleView(APIView):
+    """POST /api/v1/auth/google/ — «Iniciar sesión con Google», solo clientes.
+
+    Si el cliente no tiene cuenta, la crea (ligándola a su ficha si el taller
+    ya la tiene con ese correo verificado por Google).
+    """
+
+    authentication_classes = []
+    permission_classes = []
+    throttle_classes = [LoginPorIPThrottle]
+
+    @extend_schema(
+        request=CredencialGoogleSerializer,
+        responses={
+            200: TokensSerializer,
+            202: SolicitudEnviadaSerializer,
+            400: OpenApiResponse(description="Formato inválido"),
+            401: OpenApiResponse(description="Credencial Google inválida"),
+            403: OpenApiResponse(description="Google es solo para clientes"),
+            409: OpenApiResponse(description="La ficha ya tiene otra cuenta"),
+            429: OpenApiResponse(description="Demasiados intentos"),
+            503: OpenApiResponse(description="Google no configurado o no responde"),
+        },
+    )
+    def post(self, request):
+        entrada = CredencialGoogleSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
+        try:
+            tokens = services.entrar_con_google(entrada.validated_data["credential"])
+        except usuarios_services.CredencialesInvalidas as exc:
+            return _error("credenciales_invalidas", str(exc), 401)
+        except usuarios_services.ProveedorGoogleNoDisponible:
+            return _error_google_no_disponible()
+        except services.AccesoGoogleSoloClientes as exc:
+            return _error("sin_permiso", str(exc), status.HTTP_403_FORBIDDEN)
+        except services.CuentaEnRevision as exc:
+            return _error("cuenta_en_revision", str(exc), status.HTTP_403_FORBIDDEN)
+        except services.CuentaRechazada as exc:
+            return _error("cuenta_rechazada", str(exc), status.HTTP_403_FORBIDDEN)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        if "access" not in tokens:
+            # Cuenta nueva: queda pendiente de aprobación de recepción.
+            return Response(tokens, status=status.HTTP_202_ACCEPTED)
+        return Response(tokens, status=status.HTTP_200_OK)
+
+
 # --- Personal del taller (recepción y administradora) -----------------------
 
 
 class AccesoPortalView(APIView):
-    """Crear o reenviar la invitación al portal, consultarla o quitarla."""
+    """Dar acceso al portal (Google o contraseña temporal), restablecer o quitar."""
 
     permission_classes = [EsRecepcionOAdministradora]
 
@@ -327,25 +463,37 @@ class AccesoPortalView(APIView):
         return Response(AccesoPortalSerializer(services.estado_acceso(cliente)).data)
 
     @extend_schema(
-        request=None,
+        request=DarAccesoPortalSerializer,
         responses={
             200: AccesoPortalSerializer,
-            400: OpenApiResponse(description="El cliente no tiene correo"),
+            400: OpenApiResponse(
+                description="Sin correo o contraseña temporal no válida"
+            ),
             404: R404,
             409: OpenApiResponse(description="El correo ya lo usa otra cuenta"),
         },
+        description=(
+            "Crea o reactiva la cuenta del portal sin enviar correo: el cliente "
+            "entra con Google usando el correo de su ficha. Con "
+            "password_temporal, además fija una contraseña temporal (o la "
+            "restablece) que el cliente debe cambiar en su primer ingreso."
+        ),
     )
     def post(self, request, cliente_id: int):
+        entrada = DarAccesoPortalSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
         try:
             cliente = self._cliente(cliente_id)
-            estado, enviado = services.dar_acceso_portal(cliente)
+            estado = services.dar_acceso_portal(
+                cliente,
+                entrada.validated_data.get("password_temporal") or None,
+                actor=request.user,
+            )
         except clientes_services.ClienteNoEncontrado:
             return _error("no_encontrado", "El cliente no existe.", 404)
         except ERRORES as exc:
             return _respuesta_de_error(exc)
-        return Response(
-            AccesoPortalSerializer({**estado, "correo_enviado": enviado}).data
-        )
+        return Response(AccesoPortalSerializer(estado).data)
 
     @extend_schema(responses={200: AccesoPortalSerializer, 404: R404, 409: R404})
     def delete(self, request, cliente_id: int):
@@ -443,3 +591,78 @@ class RespuestaCotizacionPersonalView(APIView):
         if respuesta is None:
             return Response(status=status.HTTP_204_NO_CONTENT)
         return Response(RespuestaCotizacionPersonalSerializer(respuesta).data)
+
+
+# --- Recepción: solicitudes de cuenta del portal (08/12/2026) ----------------
+
+
+class SolicitudesCuentaView(APIView):
+    """GET /api/v1/solicitudes-cuenta/ — cuentas que crearon los clientes."""
+
+    permission_classes = [EsRecepcionOAdministradora]
+
+    @extend_schema(
+        parameters=[FiltroSolicitudesCuentaSerializer],
+        responses={200: SolicitudCuentaSerializer(many=True)},
+    )
+    def get(self, request):
+        filtro = FiltroSolicitudesCuentaSerializer(data=request.query_params)
+        filtro.is_valid(raise_exception=True)
+        respuesta = _paginar(
+            request,
+            self,
+            services.listar_solicitudes_cuenta(filtro.validated_data.get("estado")),
+            SolicitudCuentaSerializer,
+        )
+        respuesta.data["pendientes"] = services.contar_solicitudes_cuenta_pendientes()
+        return respuesta
+
+
+class AprobarSolicitudCuentaView(APIView):
+    """POST /api/v1/solicitudes-cuenta/{id}/aprobar/ — activa la cuenta."""
+
+    permission_classes = [EsRecepcionOAdministradora]
+
+    @extend_schema(
+        request=None,
+        responses={
+            200: SolicitudCuentaSerializer,
+            404: R404,
+            409: OpenApiResponse(description="Ya revisada o ficha con otra cuenta"),
+        },
+    )
+    def post(self, request, solicitud_id: int):
+        try:
+            solicitud = services.aprobar_solicitud_cuenta(
+                services.obtener_solicitud_cuenta(solicitud_id), request.user
+            )
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(SolicitudCuentaSerializer(solicitud).data)
+
+
+class RechazarSolicitudCuentaView(APIView):
+    """POST /api/v1/solicitudes-cuenta/{id}/rechazar/ — la cuenta sigue inactiva."""
+
+    permission_classes = [EsRecepcionOAdministradora]
+
+    @extend_schema(
+        request=RechazarSolicitudCuentaSerializer,
+        responses={
+            200: SolicitudCuentaSerializer,
+            404: R404,
+            409: OpenApiResponse(description="Ya revisada"),
+        },
+    )
+    def post(self, request, solicitud_id: int):
+        entrada = RechazarSolicitudCuentaSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
+        try:
+            solicitud = services.rechazar_solicitud_cuenta(
+                services.obtener_solicitud_cuenta(solicitud_id),
+                request.user,
+                entrada.validated_data.get("motivo", ""),
+            )
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(SolicitudCuentaSerializer(solicitud).data)

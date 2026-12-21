@@ -56,3 +56,9 @@ class RestablecerPorIPThrottle(LoginPorIPThrottle):
     """Máximo 10 intentos por hora de usar un enlace de recuperación por IP."""
 
     scope = "restablecer_por_ip"
+
+
+class RegistroPorIPThrottle(LoginPorIPThrottle):
+    """Máximo 10 cuentas nuevas por hora desde una misma IP (registro del cliente)."""
+
+    scope = "registro_por_ip"

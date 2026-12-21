@@ -7,6 +7,9 @@ from . import views
 app_name = "portal"
 
 urlpatterns = [
+    # Cuenta propia del cliente (08/12/2026): crear cuenta y Google (solo clientes).
+    path("auth/registro/", views.RegistroClienteView.as_view(), name="registro"),
+    path("auth/google/", views.LoginGoogleView.as_view(), name="auth_google"),
     # Cliente (rol cliente): solo sus propios datos.
     path("portal/perfil/", views.PerfilView.as_view(), name="perfil"),
     path("portal/pedidos/", views.MisPedidosView.as_view(), name="pedidos"),
@@ -49,6 +52,16 @@ urlpatterns = [
     ),
     path("portal/solicitudes/", views.MisSolicitudesView.as_view(), name="solicitudes"),
     path(
+        "portal/solicitudes/<int:solicitud_id>/",
+        views.MiSolicitudView.as_view(),
+        name="solicitud",
+    ),
+    path(
+        "portal/solicitudes/<int:solicitud_id>/completar/",
+        views.CompletarSolicitudView.as_view(),
+        name="solicitud_completar",
+    ),
+    path(
         "portal/solicitudes/<int:solicitud_id>/fotos/<int:foto_id>/",
         views.MiFotoSolicitudView.as_view(),
         name="solicitud_foto_id",
@@ -59,6 +72,21 @@ urlpatterns = [
         name="solicitud_foto",
     ),
     # Personal del taller (recepción y administradora).
+    path(
+        "solicitudes-cuenta/",
+        views.SolicitudesCuentaView.as_view(),
+        name="solicitudes_cuenta",
+    ),
+    path(
+        "solicitudes-cuenta/<int:solicitud_id>/aprobar/",
+        views.AprobarSolicitudCuentaView.as_view(),
+        name="aprobar_solicitud_cuenta",
+    ),
+    path(
+        "solicitudes-cuenta/<int:solicitud_id>/rechazar/",
+        views.RechazarSolicitudCuentaView.as_view(),
+        name="rechazar_solicitud_cuenta",
+    ),
     path(
         "clientes/<int:cliente_id>/acceso-portal/",
         views.AccesoPortalView.as_view(),

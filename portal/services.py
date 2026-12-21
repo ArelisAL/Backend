@@ -21,6 +21,7 @@ from django.utils import timezone
 from django.utils.html import escape
 
 from clientes import services as clientes_services
+from clientes.models import Cliente
 from flujo import services as flujo_services
 from inventario import services as inventario_services
 from pagos import services as pagos_services
@@ -30,7 +31,12 @@ from servicios import services as servicios_services
 from usuarios import correo
 from usuarios import services as usuarios_services
 
-from .models import FotoSolicitud, RespuestaCotizacion, SolicitudCliente
+from .models import (
+    FotoSolicitud,
+    RespuestaCotizacion,
+    SolicitudCliente,
+    SolicitudCuenta,
+)
 
 logger = logging.getLogger("usuarios")
 
@@ -61,35 +67,289 @@ def estado_acceso(cliente) -> dict:
     return {
         "tiene_acceso": bool(usuario and usuario.activo),
         "correo": usuario.email if usuario else cliente.correo,
-        "contrasena_creada": bool(usuario and usuario.has_usable_password()),
+        "tiene_contrasena": bool(usuario and usuario.has_usable_password()),
+        "debe_cambiar_contrasena": bool(
+            usuario and usuario.activo and usuario.debe_cambiar_contraseña
+        ),
     }
 
 
-def dar_acceso_portal(cliente) -> tuple[dict, bool]:
-    """Crea (o reactiva) la cuenta del cliente y le envía la invitación.
+def _cuenta_solicitada_sin_ficha(email: str):
+    """Cuenta creada por el cliente (con solicitud) que aún no tiene ficha."""
+    usuario = usuarios_services.Usuario.objects.filter(
+        email=(email or "").strip().lower(), rol="cliente"
+    ).first()
+    if usuario is None or getattr(usuario, "solicitud_cuenta", None) is None:
+        return None
+    if clientes_services.obtener_cliente_de_usuario(usuario) is not None:
+        return None
+    return usuario
 
-    Si ya tiene acceso, reenvía el enlace. Devuelve (estado, correo_enviado).
+
+def dar_acceso_portal(
+    cliente, password_temporal: str | None = None, actor=None
+) -> dict:
+    """Crea o reactiva la cuenta del portal; opcionalmente fija una temporal.
+
+    No se envía ningún correo. El cliente entra con Google usando el correo de
+    su ficha. Si recepción define una contraseña temporal (como la
+    administradora con el personal), se la entrega en persona y el cliente debe
+    cambiarla en su primer ingreso; si ya tenía cuenta, eso la restablece.
     """
     if not cliente.correo:
         raise DatosInvalidos(
             "Registra el correo del cliente antes de darle acceso al portal."
         )
-    with transaction.atomic():
-        usuario = cliente.usuario
-        if usuario is None:
-            try:
+    try:
+        with transaction.atomic():
+            usuario = cliente.usuario
+            solicitada = (
+                _cuenta_solicitada_sin_ficha(cliente.correo)
+                if usuario is None
+                else None
+            )
+            if solicitada is not None:
+                # El cliente ya pidió su cuenta (08/12/2026): dar acceso desde
+                # la ficha también aprueba esa solicitud y la liga a la ficha.
+                usuario = solicitada
+                clientes_services.vincular_usuario(cliente, usuario)
+                if password_temporal:
+                    usuarios_services.asignar_contrasena_temporal_cliente(
+                        usuario, password_temporal
+                    )
+                else:
+                    usuarios_services.reactivar_cuenta_cliente(usuario)
+                solicitud = usuario.solicitud_cuenta
+                if solicitud.estado != SolicitudCuenta.APROBADA:
+                    solicitud.estado = SolicitudCuenta.APROBADA
+                    solicitud.revisada_por = actor
+                    solicitud.revisada_en = timezone.now()
+                    solicitud.save(
+                        update_fields=["estado", "revisada_por", "revisada_en"]
+                    )
+            elif usuario is None:
                 usuario = usuarios_services.crear_cuenta_cliente(
-                    cliente.nombre, cliente.correo
+                    cliente.nombre, cliente.correo, password_temporal
                 )
-            except usuarios_services.CorreoDuplicado:
-                raise Conflicto(
-                    "Ese correo ya lo usa otra cuenta del sistema."
-                ) from None
-            clientes_services.vincular_usuario(cliente, usuario)
-        else:
-            usuarios_services.reactivar_cuenta_cliente(usuario)
-    enviado = usuarios_services.enviar_invitacion_cliente(usuario)
-    return estado_acceso(cliente), enviado
+                clientes_services.vincular_usuario(cliente, usuario)
+            elif password_temporal:
+                usuarios_services.asignar_contrasena_temporal_cliente(
+                    usuario, password_temporal
+                )
+            else:
+                usuarios_services.reactivar_cuenta_cliente(usuario)
+    except usuarios_services.CorreoDuplicado:
+        raise Conflicto("Ese correo ya lo usa otra cuenta del sistema.") from None
+    except usuarios_services.DatosInvalidos as exc:
+        raise DatosInvalidos(str(exc)) from None
+    return estado_acceso(cliente)
+
+
+# --- Registro propio del cliente con aprobación de recepción (08/12/2026) ----
+#
+# El cliente crea su cuenta él mismo («Crear cuenta», con correo y contraseña o
+# con Google; Google es solo para clientes). La cuenta queda INACTIVA y en una
+# SolicitudCuenta pendiente hasta que recepción o la administradora la aprueba.
+# Al aprobar, se liga a la ficha del taller con ese correo (si existe y no tiene
+# cuenta) o se crea una ficha nueva. Regla propuesta (la más segura): también
+# las cuentas con Google y las de un correo que ya está en una ficha pasan por
+# aprobación; así nadie ve pedidos de otra persona sin que recepción lo revise.
+
+MENSAJE_SOLICITUD_ENVIADA = (
+    "Recibimos tu solicitud. Recepción revisará tu cuenta y, cuando la apruebe, "
+    "podrás entrar con tu correo o con Google."
+)
+
+
+class AccesoGoogleSoloClientes(PermissionError):
+    """El correo de Google es de una cuenta del personal (403)."""
+
+
+class CuentaEnRevision(PermissionError):
+    """La cuenta del cliente espera la aprobación de recepción (403)."""
+
+
+class CuentaRechazada(PermissionError):
+    """Recepción no aprobó la cuenta del cliente (403)."""
+
+
+def _ficha_por_correo(email: str):
+    return Cliente.objects.filter(correo__iexact=email).first()
+
+
+def _nombre_desde_correo(email: str) -> str:
+    return email.split("@", 1)[0][:100] or "Cliente"
+
+
+def _solicitud_pendiente() -> dict:
+    return {"estado": SolicitudCuenta.PENDIENTE, "detalle": MENSAJE_SOLICITUD_ENVIADA}
+
+
+def _conflicto_por_cuenta_existente(usuario) -> Conflicto:
+    solicitud = getattr(usuario, "solicitud_cuenta", None)
+    if solicitud is not None and solicitud.estado == SolicitudCuenta.PENDIENTE:
+        return Conflicto(
+            "Ya enviaste una solicitud con ese correo. Recepción la está revisando."
+        )
+    if solicitud is not None and solicitud.estado == SolicitudCuenta.RECHAZADA:
+        return Conflicto(
+            "Recepción no aprobó una solicitud anterior con ese correo. "
+            "Consulta en el taller."
+        )
+    return Conflicto(
+        "Ya existe una cuenta con ese correo. Inicia sesión o recupera tu contraseña."
+    )
+
+
+def _crear_solicitud(nombre: str, email: str, password, metodo: str):
+    with transaction.atomic():
+        usuario = usuarios_services.registrar_cuenta_cliente(
+            nombre, email, password, activo=False
+        )
+        SolicitudCuenta.objects.create(usuario=usuario, metodo=metodo)
+    return usuario
+
+
+def registrar_cliente(nombre: str, email: str, password: str) -> dict:
+    """«Crear cuenta» con correo y contraseña: queda pendiente de aprobación.
+
+    - Correo de otra cuenta (o de una solicitud ya enviada) → Conflicto (409).
+    - Contraseña según SEG-03 → DatosInvalidos (400).
+    No entrega tokens: el cliente entra cuando recepción aprueba la cuenta.
+    """
+    nombre = (nombre or "").strip()
+    email = (email or "").strip().lower()
+    if not nombre:
+        raise DatosInvalidos("Escribe tu nombre.")
+    existente = usuarios_services.Usuario.objects.filter(email=email).first()
+    if existente is not None:
+        raise _conflicto_por_cuenta_existente(existente)
+    try:
+        _crear_solicitud(nombre, email, password, SolicitudCuenta.CORREO)
+    except usuarios_services.DatosInvalidos as exc:
+        raise DatosInvalidos(str(exc)) from None
+    except usuarios_services.CorreoDuplicado:
+        raise Conflicto("Ya existe una cuenta con ese correo.") from None
+    logger.info("Solicitud de cuenta del portal (correo) registrada")
+    return _solicitud_pendiente()
+
+
+def entrar_con_google(credential: str) -> dict:
+    """«Iniciar sesión con Google», solo para clientes.
+
+    - Cuenta de cliente aprobada y activa → entra (devuelve tokens).
+    - Cuenta del personal → AccesoGoogleSoloClientes (403).
+    - Cuenta pendiente o rechazada → CuentaEnRevision / CuentaRechazada (403).
+    - Sin cuenta: crea la solicitud de cuenta (pendiente de aprobación) y
+      devuelve {"estado": "PENDIENTE"} sin tokens.
+    Errores de Google (credencial inválida, 503) se propagan desde usuarios.
+    """
+    datos = usuarios_services.verificar_credencial_google(credential)
+    email = datos["email"]
+    try:
+        usuario = usuarios_services.cuenta_de_cliente_para_google(email)
+    except usuarios_services.GoogleSoloClientes as exc:
+        raise AccesoGoogleSoloClientes(str(exc)) from None
+    except usuarios_services.CuentaEnRevision as exc:
+        raise CuentaEnRevision(str(exc)) from None
+    except usuarios_services.CuentaRechazada as exc:
+        raise CuentaRechazada(str(exc)) from None
+    if usuario is not None:
+        return usuarios_services.emitir_tokens(usuario)
+
+    ficha = _ficha_por_correo(email)
+    nombre = datos["nombre"] or (ficha.nombre if ficha else _nombre_desde_correo(email))
+    try:
+        _crear_solicitud(nombre, email, None, SolicitudCuenta.GOOGLE)
+    except usuarios_services.CorreoDuplicado:
+        raise Conflicto("Ya existe una cuenta con ese correo.") from None
+    logger.info("Solicitud de cuenta del portal (Google) registrada")
+    return _solicitud_pendiente()
+
+
+# --- Recepción revisa las solicitudes de cuenta ------------------------------
+
+
+def listar_solicitudes_cuenta(estado: str | None = None):
+    consulta = SolicitudCuenta.objects.select_related("usuario", "revisada_por")
+    if estado:
+        consulta = consulta.filter(estado=estado)
+    return consulta.order_by("-creada_en", "-id")
+
+
+def contar_solicitudes_cuenta_pendientes() -> int:
+    return SolicitudCuenta.objects.filter(estado=SolicitudCuenta.PENDIENTE).count()
+
+
+def obtener_solicitud_cuenta(solicitud_id: int) -> SolicitudCuenta:
+    solicitud = (
+        SolicitudCuenta.objects.select_related("usuario")
+        .filter(pk=solicitud_id)
+        .first()
+    )
+    if solicitud is None:
+        raise NoEncontrado("La solicitud de cuenta no existe.")
+    return solicitud
+
+
+def ficha_existente(solicitud: SolicitudCuenta):
+    """Ficha del taller con el mismo correo y sin cuenta (se ligará al aprobar)."""
+    ficha = _ficha_por_correo(solicitud.usuario.email)
+    if ficha is None or ficha.usuario_id not in (None, solicitud.usuario_id):
+        return None
+    return ficha
+
+
+def _exigir_pendiente(solicitud: SolicitudCuenta) -> None:
+    if solicitud.estado != SolicitudCuenta.PENDIENTE:
+        raise Conflicto("Esta solicitud ya fue revisada.")
+
+
+def aprobar_solicitud_cuenta(solicitud: SolicitudCuenta, actor) -> SolicitudCuenta:
+    """Activa la cuenta y la liga a la ficha con ese correo o a una ficha nueva."""
+    with transaction.atomic():
+        solicitud = SolicitudCuenta.objects.select_for_update().get(pk=solicitud.pk)
+        _exigir_pendiente(solicitud)
+        usuario = solicitud.usuario
+        ficha = _ficha_por_correo(usuario.email)
+        if ficha is not None and ficha.usuario_id not in (None, usuario.pk):
+            raise Conflicto(
+                "La ficha con ese correo ya tiene otra cuenta del portal. "
+                "Revisa la ficha antes de aprobar."
+            )
+        if ficha is None:
+            try:
+                ficha = clientes_services.crear_cliente(
+                    {"nombre": usuario.nombre or usuario.email, "correo": usuario.email}
+                )
+            except clientes_services.ClienteDuplicado:
+                raise Conflicto("Ya existe una ficha con ese correo.") from None
+        clientes_services.vincular_usuario(ficha, usuario)
+        usuarios_services.reactivar_cuenta_cliente(usuario)
+        solicitud.estado = SolicitudCuenta.APROBADA
+        solicitud.revisada_por = actor
+        solicitud.revisada_en = timezone.now()
+        solicitud.save(update_fields=["estado", "revisada_por", "revisada_en"])
+    logger.info("Solicitud de cuenta del portal aprobada")
+    return solicitud
+
+
+def rechazar_solicitud_cuenta(
+    solicitud: SolicitudCuenta, actor, motivo: str = ""
+) -> SolicitudCuenta:
+    """La cuenta sigue inactiva; al entrar, el cliente ve que no fue aprobada."""
+    with transaction.atomic():
+        solicitud = SolicitudCuenta.objects.select_for_update().get(pk=solicitud.pk)
+        _exigir_pendiente(solicitud)
+        solicitud.estado = SolicitudCuenta.RECHAZADA
+        solicitud.motivo = (motivo or "").strip()[:300]
+        solicitud.revisada_por = actor
+        solicitud.revisada_en = timezone.now()
+        solicitud.save(
+            update_fields=["estado", "motivo", "revisada_por", "revisada_en"]
+        )
+    logger.info("Solicitud de cuenta del portal rechazada")
+    return solicitud
 
 
 def quitar_acceso_portal(cliente) -> dict:
@@ -415,6 +675,44 @@ def obtener_solicitud_de(cliente, solicitud_id: int) -> SolicitudCliente:
     if solicitud is None:
         raise NoEncontrado("La solicitud no existe.")
     return solicitud
+
+
+def cancelar_solicitud(cliente, solicitud_id: int) -> None:
+    """El cliente elimina SU solicitud mientras recepción no la haya revisado.
+
+    Una vez aprobada o rechazada queda como constancia y no se puede borrar.
+    """
+    with transaction.atomic():
+        solicitud = (
+            SolicitudCliente.objects.select_for_update()
+            .filter(cliente=cliente, pk=solicitud_id)
+            .first()
+        )
+        if solicitud is None:
+            # Misma respuesta para «no existe» y «es de otro cliente».
+            raise NoEncontrado("La solicitud no existe.")
+        if solicitud.estado != SolicitudCliente.PENDIENTE:
+            raise Conflicto(
+                "Solo puedes cancelar solicitudes que recepción aún no revisa."
+            )
+        solicitud.delete()
+
+
+def completar_solicitud(cliente, solicitud_id: int) -> SolicitudCliente:
+    """El cliente marca como «completa» una solicitud ya aprobada por recepción."""
+    with transaction.atomic():
+        solicitud = (
+            SolicitudCliente.objects.select_for_update()
+            .filter(cliente=cliente, pk=solicitud_id)
+            .first()
+        )
+        if solicitud is None:
+            raise NoEncontrado("La solicitud no existe.")
+        if solicitud.estado != SolicitudCliente.APROBADA:
+            raise Conflicto("Solo puedes completar solicitudes aprobadas.")
+        solicitud.estado = SolicitudCliente.COMPLETADA
+        solicitud.save(update_fields=["estado"])
+    return obtener_solicitud(solicitud.pk)
 
 
 def foto_solicitud(solicitud, foto_id: int | None = None) -> dict:

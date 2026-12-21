@@ -232,6 +232,8 @@ REST_FRAMEWORK = {
         "recuperacion_por_correo": "3/hour",
         "recuperacion_por_ip": "5/hour",
         "restablecer_por_ip": "10/hour",
+        # Registro propio del cliente en el portal (08/12/2026).
+        "registro_por_ip": "10/hour",
     },
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 20,

@@ -76,6 +76,26 @@ class TestSolicitarRecuperacion:
         assert respuesta.json() == respuesta_admin.json()
         assert envios.call_count == 1  # solo el de la administradora
 
+    def test_desde_el_portal_solo_se_envia_a_clientes(
+        self, client, usuario_admin, envios
+    ):
+        """Pedido de Arelis (08/12/2026): el portal solo envía a clientes."""
+        cliente = crear_usuario("cli@correo.test", nombre="Cliente", rol="cliente")
+        respuesta_admin = client.post(
+            URL_SOLICITAR,
+            {"email": usuario_admin.email, "portal": True},
+            format="json",
+        )
+        assert respuesta_admin.status_code == 202
+        assert envios.call_count == 0
+        respuesta = client.post(
+            URL_SOLICITAR, {"email": cliente.email, "portal": True}, format="json"
+        )
+        assert respuesta.status_code == 202
+        assert respuesta.json() == respuesta_admin.json()
+        assert envios.call_count == 1
+        assert envios.call_args.args[0] == cliente.email
+
     def test_administradora_inactiva_no_recibe(self, client, envios):
         crear_usuario("baja@fran-costuras.com", rol=ROL_ADMINISTRADORA, activo=False)
         respuesta = client.post(

@@ -48,6 +48,39 @@ class CredencialesInvalidas(Exception):
     """Usuario inexistente, inactivo o contraseña incorrecta (401)."""
 
 
+class CuentaEnRevision(Exception):
+    """Cuenta creada por el cliente que recepción aún no aprueba (403)."""
+
+
+class CuentaRechazada(Exception):
+    """Cuenta creada por el cliente que recepción rechazó (403)."""
+
+
+MENSAJE_CUENTA_EN_REVISION = (
+    "Tu cuenta está en revisión. Recepción debe aprobarla antes de que "
+    "puedas entrar; inténtalo más tarde."
+)
+MENSAJE_CUENTA_RECHAZADA = (
+    "Recepción no aprobó tu cuenta. Si crees que es un error, consulta en el taller."
+)
+
+
+def _revisar_solicitud_de_cuenta(usuario: Usuario) -> None:
+    """Cuenta inactiva: si es una cuenta creada por el cliente (portal), explica
+    que está en revisión o rechazada; si no, no dice nada (la vista responde 401).
+
+    Solo se llama cuando ya se probó que la persona es dueña de la cuenta
+    (contraseña correcta o Google), para no revelar datos a terceros.
+    """
+    solicitud = getattr(usuario, "solicitud_cuenta", None)
+    if solicitud is None:
+        return
+    if solicitud.estado == "PENDIENTE":
+        raise CuentaEnRevision(MENSAJE_CUENTA_EN_REVISION)
+    if solicitud.estado == "RECHAZADA":
+        raise CuentaRechazada(MENSAJE_CUENTA_RECHAZADA)
+
+
 class ProveedorGoogleNoDisponible(Exception):
     """La verificación Google no está configurada o no responde (503)."""
 
@@ -127,21 +160,36 @@ def login(email: str, password: str | None) -> dict:
       (SEG-07).
     """
     usuario = _buscar_usuario(email)
-    if (
-        usuario is None
-        or not usuario.activo
-        or not _contrasena_correcta(usuario, password)
-    ):
+    if usuario is None or not _contrasena_correcta(usuario, password):
+        logger.info("Inicio de sesión fallido: credenciales inválidas")
+        raise CredencialesInvalidas("Credenciales inválidas")
+    if not usuario.activo:
+        # Cuenta del portal pendiente o rechazada por recepción (08/12/2026).
+        _revisar_solicitud_de_cuenta(usuario)
         logger.info("Inicio de sesión fallido: credenciales inválidas")
         raise CredencialesInvalidas("Credenciales inválidas")
     return _emitir_tokens(usuario)
 
 
-def login_con_google(credential: str) -> dict:
-    """Verifica un ID token Google y autentica una cuenta ya creada.
+class GoogleSoloClientes(Exception):
+    """El personal del taller intenta usar Google (403, pedido de Arelis 08/12/2026).
 
-    Nunca crea cuentas públicas. La firma, audiencia y expiración se verifican
-    con la biblioteca oficial; además se exige correo verificado y usuario activo.
+    Google es solo para clientes: administradora, recepción y costura entran
+    con su correo y contraseña.
+    """
+
+
+MENSAJE_GOOGLE_SOLO_CLIENTES = (
+    "El acceso con Google es solo para clientes. "
+    "El personal del taller entra con su correo y contraseña."
+)
+
+
+def verificar_credencial_google(credential: str) -> dict:
+    """Verifica el ID token de Google y devuelve {"email", "nombre"} verificados.
+
+    La firma, audiencia y expiración se verifican con la biblioteca oficial;
+    además se exige correo verificado por Google.
     """
     client_id = getattr(settings, "GOOGLE_OAUTH_CLIENT_ID", "")
     if not client_id:
@@ -161,17 +209,68 @@ def login_con_google(credential: str) -> dict:
             "El acceso con Google no está disponible temporalmente"
         ) from exc
     except ValueError as exc:
-        logger.info("Inicio de sesión Google fallido: credencial inválida")
+        logger.info("Verificación Google fallida: credencial inválida")
         raise CredencialesInvalidas("Credenciales inválidas") from exc
 
     if datos.get("email_verified") is not True or not datos.get("email"):
-        logger.info("Inicio de sesión Google fallido: correo no verificado")
+        logger.info("Verificación Google fallida: correo no verificado")
         raise CredencialesInvalidas("Credenciales inválidas")
-    usuario = _buscar_usuario(datos["email"])
-    if usuario is None or not usuario.activo:
-        logger.info("Inicio de sesión Google fallido: cuenta no disponible")
+    return {
+        "email": _normalizar_email(datos["email"]),
+        "nombre": str(datos.get("name") or "").strip()[:100],
+    }
+
+
+def cuenta_de_cliente_para_google(email: str) -> Usuario | None:
+    """Cuenta del correo verificado por Google, solo si es de un cliente.
+
+    - Sin cuenta → None (el portal crea la cuenta del cliente).
+    - Cuenta del personal → GoogleSoloClientes (403).
+    - Cuenta de cliente desactivada por el taller → CredencialesInvalidas (401).
+    """
+    usuario = _buscar_usuario(email)
+    if usuario is None:
+        return None
+    if usuario.rol != ROL_CLIENTE:
+        logger.info("Google rechazado: la cuenta es del personal")
+        raise GoogleSoloClientes(MENSAJE_GOOGLE_SOLO_CLIENTES)
+    if not usuario.activo:
+        _revisar_solicitud_de_cuenta(usuario)
+        logger.info("Verificación Google fallida: cuenta no disponible")
         raise CredencialesInvalidas("Credenciales inválidas")
+    return usuario
+
+
+def emitir_tokens(usuario: Usuario) -> dict:
+    """Par de tokens {access, refresh} para una cuenta ya autenticada."""
     return _emitir_tokens(usuario)
+
+
+def recuperar_contrasena_con_google(
+    credential: str, nueva_contrasena: str | None
+) -> None:
+    """El cliente crea una contraseña nueva probando con Google que es dueño del
+    correo de su cuenta. No necesita correo de Resend.
+
+    - Credencial inválida, correo no verificado o sin cuenta → CredencialesInvalidas.
+    - Google es solo para clientes (08/12/2026): cuentas del personal →
+      GoogleSoloClientes. La administradora recupera con el enlace por correo;
+      recepción y costura las restablece la administradora.
+    - Contraseña nueva según SEG-03 → DatosInvalidos.
+    - Quita el cambio obligatorio pendiente y cierra las sesiones anteriores.
+    """
+    datos = verificar_credencial_google(credential)
+    usuario = cuenta_de_cliente_para_google(datos["email"])
+    if usuario is None:
+        logger.info("Verificación Google fallida: cuenta no disponible")
+        raise CredencialesInvalidas("Credenciales inválidas")
+    _validar_contrasena_nueva(usuario, nueva_contrasena)
+    with transaction.atomic():
+        usuario.set_password(nueva_contrasena)
+        usuario.debe_cambiar_contraseña = False
+        usuario.save(update_fields=["password", "debe_cambiar_contraseña"])
+        _invalidar_refresh_del_usuario(usuario)
+    logger.info("Contraseña restablecida con verificación de Google")
 
 
 def refresh(refresh_token: str) -> dict:
@@ -390,19 +489,11 @@ def _enlace_contrasena(usuario: Usuario) -> str:
     return f"{_url_restablecer(usuario)}?{urlencode({'uid': uid, 'token': token})}"
 
 
-def _contenido_correo_recuperacion(
-    usuario: Usuario, enlace: str, invitacion: bool = False
-) -> tuple[str, str]:
+def _contenido_correo_recuperacion(usuario: Usuario, enlace: str) -> tuple[str, str]:
     minutos = max(1, settings.PASSWORD_RESET_TIMEOUT // 60)
     nombre = escape(usuario.nombre or "")
     enlace_html = escape(enlace)
-    if invitacion:
-        motivo = (
-            "El taller Fran-Costuras te dio acceso a tu portal de cliente, donde "
-            "puedes ver tus pedidos, medidas, cotizaciones y saldo."
-        )
-        boton = "Crear mi contraseña"
-    elif usuario.rol == ROL_CLIENTE:
+    if usuario.rol == ROL_CLIENTE:
         motivo = (
             "Recibimos una solicitud para restablecer la contraseña de tu portal "
             "de cliente."
@@ -436,10 +527,16 @@ def _contenido_correo_recuperacion(
     return html, texto
 
 
-def solicitar_recuperacion_contrasena(email: str | None) -> None:
+def solicitar_recuperacion_contrasena(
+    email: str | None, solo_clientes: bool = False
+) -> None:
     """Envía el enlace de recuperación SOLO si el correo es de una administradora
     o de un cliente del portal, activos. Nunca indica si el correo existe (la
     vista responde igual).
+
+    ``solo_clientes`` (pedido de Arelis, 08/12/2026): desde el portal del
+    cliente el enlace se envía únicamente a cuentas de cliente; la
+    administradora recupera la suya desde AdminWeb.
 
     El token es el de Django (``default_token_generator``): firmado con
     SECRET_KEY, vence en PASSWORD_RESET_TIMEOUT y deja de servir apenas cambia
@@ -450,6 +547,7 @@ def solicitar_recuperacion_contrasena(email: str | None) -> None:
         usuario is None
         or not usuario.activo
         or usuario.rol not in ROLES_CON_RECUPERACION
+        or (solo_clientes and usuario.rol != ROL_CLIENTE)
     ):
         logger.info("Recuperación de contraseña solicitada para cuenta no apta")
         return
@@ -461,26 +559,6 @@ def solicitar_recuperacion_contrasena(email: str | None) -> None:
         "Recuperación de contraseña: correo %s",
         "enviado" if enviado else "no enviado",
     )
-
-
-def enviar_invitacion_cliente(usuario: Usuario) -> bool:
-    """Envía al cliente el enlace para crear su contraseña del portal.
-
-    Usa el mismo token de un solo uso que la recuperación. Devuelve True si
-    Resend aceptó el correo.
-    """
-    if usuario.rol != ROL_CLIENTE or not usuario.activo:
-        return False
-    html, texto = _contenido_correo_recuperacion(
-        usuario, _enlace_contrasena(usuario), invitacion=True
-    )
-    enviado = correo.enviar_correo(
-        usuario.email, "Tu portal de cliente · Fran-Costuras", html, texto
-    )
-    logger.info(
-        "Invitación al portal: correo %s", "enviado" if enviado else "no enviado"
-    )
-    return enviado
 
 
 def restablecer_contrasena_con_enlace(
@@ -545,31 +623,77 @@ def restablecer_contrasena_por_administradora(
 # --- Cuentas del portal del cliente (07/12/2026) -----------------------------
 
 
-def crear_cuenta_cliente(nombre: str, email: str) -> Usuario:
-    """Crea la cuenta del portal para un cliente, sin contraseña utilizable.
+def crear_cuenta_cliente(
+    nombre: str, email: str, password_temporal: str | None = None
+) -> Usuario:
+    """Crea la cuenta del portal de un cliente. No envía correos.
 
-    El cliente crea su contraseña con el enlace de invitación (un solo uso).
+    - Sin contraseña temporal: el cliente entra con Google (mismo correo de su
+      ficha) y, si quiere, crea su contraseña con Google.
+    - Con contraseña temporal: igual que las cuentas del personal, quien la crea
+      la entrega en persona y el cliente debe cambiarla en su primer ingreso.
     - Correo ya usado por otra cuenta → CorreoDuplicado (409).
+    - Contraseña temporal según SEG-03 → DatosInvalidos (400).
     """
     email = _normalizar_email(email)
     if not email:
         raise DatosInvalidos("El cliente necesita un correo para acceder al portal")
     if Usuario.objects.filter(email=email).exists():
         raise CorreoDuplicado("Ya existe una cuenta con ese correo")
+    usuario = Usuario(
+        email=email,
+        nombre=(nombre or "")[:100],
+        rol=ROL_CLIENTE,
+        debe_cambiar_contraseña=bool(password_temporal),
+        activo=True,
+    )
+    if password_temporal:
+        _validar_contrasena_nueva(usuario, password_temporal)
+        usuario.set_password(password_temporal)
+    else:
+        usuario.set_unusable_password()
     try:
         with transaction.atomic():
-            usuario = Usuario(
-                email=email,
-                nombre=(nombre or "")[:100],
-                rol=ROL_CLIENTE,
-                debe_cambiar_contraseña=False,
-                activo=True,
-            )
-            usuario.set_unusable_password()
             usuario.save()
-            return usuario
     except IntegrityError as exc:
         raise CorreoDuplicado("Ya existe una cuenta con ese correo") from exc
+    logger.info("Cuenta del portal creada")
+    return usuario
+
+
+def registrar_cuenta_cliente(
+    nombre: str, email: str, password: str | None, activo: bool = True
+) -> Usuario:
+    """El cliente crea su propia cuenta del portal (08/12/2026).
+
+    - password=None: entra con Google (correo ya verificado), sin contraseña.
+    - Con contraseña: la elige el propio cliente, según SEG-03; no es temporal.
+    - Correo ya usado por otra cuenta → CorreoDuplicado (409).
+    """
+    email = _normalizar_email(email)
+    if not email:
+        raise DatosInvalidos("Escribe tu correo")
+    if Usuario.objects.filter(email=email).exists():
+        raise CorreoDuplicado("Ya existe una cuenta con ese correo")
+    usuario = Usuario(
+        email=email,
+        nombre=(nombre or "")[:100],
+        rol=ROL_CLIENTE,
+        debe_cambiar_contraseña=False,
+        activo=activo,
+    )
+    if password is None:
+        usuario.set_unusable_password()
+    else:
+        _validar_contrasena_nueva(usuario, password)
+        usuario.set_password(password)
+    try:
+        with transaction.atomic():
+            usuario.save()
+    except IntegrityError as exc:
+        raise CorreoDuplicado("Ya existe una cuenta con ese correo") from exc
+    logger.info("Cuenta del portal creada por el propio cliente")
+    return usuario
 
 
 def reactivar_cuenta_cliente(usuario: Usuario) -> Usuario:
@@ -578,6 +702,28 @@ def reactivar_cuenta_cliente(usuario: Usuario) -> Usuario:
     if not usuario.activo:
         usuario.activo = True
         usuario.save(update_fields=["activo"])
+    return usuario
+
+
+def asignar_contrasena_temporal_cliente(
+    usuario: Usuario, password_temporal: str
+) -> Usuario:
+    """Reactiva (si hacía falta) la cuenta del cliente con una contraseña temporal.
+
+    Sirve para volver a dar acceso o para restablecer la contraseña: la cuenta
+    queda activa, con debe_cambiar_contraseña=True y sus sesiones cerradas.
+    La contraseña nunca se devuelve ni se registra.
+    """
+    if usuario.rol != ROL_CLIENTE:
+        raise DatosInvalidos("La cuenta no es de un cliente")
+    _validar_contrasena_nueva(usuario, password_temporal)
+    with transaction.atomic():
+        usuario.set_password(password_temporal)
+        usuario.debe_cambiar_contraseña = True
+        usuario.activo = True
+        usuario.save(update_fields=["password", "debe_cambiar_contraseña", "activo"])
+        _invalidar_refresh_del_usuario(usuario)
+    logger.info("Contraseña temporal del portal asignada por el personal")
     return usuario
 
 
