@@ -842,3 +842,89 @@ def test_monto_solo_en_cotizacion_aprobada(datos):
         ).status_code
         == 400
     )
+
+
+# --- Actividad Formativa #1: cancelar y completar mi solicitud ---------------
+
+
+def _crear_solicitud_propia(api, descripcion="Arreglo de dobladillo"):
+    respuesta = api.post(
+        "/api/v1/portal/solicitudes/",
+        {"tipo": "CITA", "descripcion": descripcion},
+        format="json",
+    )
+    assert respuesta.status_code == 201
+    return respuesta.json()["id"]
+
+
+def test_cliente_cancela_su_solicitud_pendiente(datos):
+    api = _api(datos["cuenta_a"])
+    solicitud_id = _crear_solicitud_propia(api)
+    ruta = f"/api/v1/portal/solicitudes/{solicitud_id}/"
+    assert api.delete(ruta).status_code == 204
+    assert api.get("/api/v1/portal/solicitudes/").json()["results"] == []
+    assert api.delete(ruta).status_code == 404
+
+
+def test_cliente_no_cancela_la_solicitud_de_otro_cliente(datos):
+    api = _api(datos["cuenta_a"])
+    ruta = f"/api/v1/portal/solicitudes/{datos['solicitud_b'].id}/"
+    assert api.delete(ruta).status_code == 404
+    assert SolicitudCliente.objects.filter(pk=datos["solicitud_b"].id).exists()
+
+
+def test_no_se_cancela_una_solicitud_ya_revisada(datos):
+    api = _api(datos["cuenta_a"])
+    solicitud_id = _crear_solicitud_propia(api)
+    recep = _api(datos["recep"])
+    revisada = recep.post(
+        f"/api/v1/solicitudes-cliente/{solicitud_id}/revisar/",
+        {"decision": "APROBADA", "respuesta": "Te esperamos"},
+        format="json",
+    )
+    assert revisada.status_code == 200
+    respuesta = api.delete(f"/api/v1/portal/solicitudes/{solicitud_id}/")
+    assert respuesta.status_code == 409
+    assert respuesta.json()["error"] == "conflicto"
+
+
+def test_cliente_completa_solo_una_solicitud_aprobada(datos):
+    api = _api(datos["cuenta_a"])
+    solicitud_id = _crear_solicitud_propia(api)
+    ruta = f"/api/v1/portal/solicitudes/{solicitud_id}/completar/"
+    assert api.post(ruta).status_code == 409  # aún pendiente
+    _api(datos["recep"]).post(
+        f"/api/v1/solicitudes-cliente/{solicitud_id}/revisar/",
+        {"decision": "APROBADA"},
+        format="json",
+    )
+    respuesta = api.post(ruta)
+    assert respuesta.status_code == 200
+    assert respuesta.json()["estado"] == "COMPLETADA"
+    assert api.post(ruta).status_code == 409  # ya completa
+
+
+def test_cliente_no_completa_la_solicitud_de_otro(datos):
+    api = _api(datos["cuenta_a"])
+    ruta = f"/api/v1/portal/solicitudes/{datos['solicitud_b'].id}/completar/"
+    assert api.post(ruta).status_code == 404
+
+
+def test_cancelar_y_completar_exigen_sesion_de_cliente(datos):
+    solicitud_id = datos["solicitud_b"].id
+    sin_sesion = _api()
+    assert (
+        sin_sesion.delete(f"/api/v1/portal/solicitudes/{solicitud_id}/").status_code
+        == 401
+    )
+    costurera = _api(datos["costurera"])
+    assert (
+        costurera.delete(f"/api/v1/portal/solicitudes/{solicitud_id}/").status_code
+        == 403
+    )
+    assert (
+        costurera.post(
+            f"/api/v1/portal/solicitudes/{solicitud_id}/completar/"
+        ).status_code
+        == 403
+    )

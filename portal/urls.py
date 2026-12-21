@@ -52,6 +52,16 @@ urlpatterns = [
     ),
     path("portal/solicitudes/", views.MisSolicitudesView.as_view(), name="solicitudes"),
     path(
+        "portal/solicitudes/<int:solicitud_id>/",
+        views.MiSolicitudView.as_view(),
+        name="solicitud",
+    ),
+    path(
+        "portal/solicitudes/<int:solicitud_id>/completar/",
+        views.CompletarSolicitudView.as_view(),
+        name="solicitud_completar",
+    ),
+    path(
         "portal/solicitudes/<int:solicitud_id>/fotos/<int:foto_id>/",
         views.MiFotoSolicitudView.as_view(),
         name="solicitud_foto_id",

@@ -304,6 +304,41 @@ class MisSolicitudesView(VistaCliente):
         )
 
 
+class MiSolicitudView(VistaCliente):
+    @extend_schema(
+        responses={
+            204: OpenApiResponse(description="Solicitud cancelada"),
+            404: R404,
+            409: OpenApiResponse(description="Recepción ya la revisó"),
+        }
+    )
+    def delete(self, request, solicitud_id: int):
+        try:
+            services.cancelar_solicitud(self.cliente(request), solicitud_id)
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class CompletarSolicitudView(VistaCliente):
+    @extend_schema(
+        request=None,
+        responses={
+            200: SolicitudSerializer,
+            404: R404,
+            409: OpenApiResponse(description="La solicitud no está aprobada"),
+        },
+    )
+    def post(self, request, solicitud_id: int):
+        try:
+            solicitud = services.completar_solicitud(
+                self.cliente(request), solicitud_id
+            )
+        except ERRORES as exc:
+            return _respuesta_de_error(exc)
+        return Response(SolicitudSerializer(solicitud).data)
+
+
 class MiFotoSolicitudView(VistaCliente):
     @extend_schema(responses={200: ImagenSerializer, 404: R404})
     def get(self, request, solicitud_id: int, foto_id: int | None = None):

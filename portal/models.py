@@ -55,10 +55,14 @@ class SolicitudCliente(models.Model):
     PENDIENTE = "PENDIENTE"
     APROBADA = "APROBADA"
     RECHAZADA = "RECHAZADA"
+    # Actividad Formativa #1: el cliente confirma que ya le atendieron una
+    # solicitud aprobada («completa»). Solo cambia las opciones del campo.
+    COMPLETADA = "COMPLETADA"
     ESTADOS = [
         (PENDIENTE, "Pendiente"),
         (APROBADA, "Aprobada"),
         (RECHAZADA, "Rechazada"),
+        (COMPLETADA, "Completada"),
     ]
 
     cliente = models.ForeignKey(

@@ -677,6 +677,44 @@ def obtener_solicitud_de(cliente, solicitud_id: int) -> SolicitudCliente:
     return solicitud
 
 
+def cancelar_solicitud(cliente, solicitud_id: int) -> None:
+    """El cliente elimina SU solicitud mientras recepción no la haya revisado.
+
+    Una vez aprobada o rechazada queda como constancia y no se puede borrar.
+    """
+    with transaction.atomic():
+        solicitud = (
+            SolicitudCliente.objects.select_for_update()
+            .filter(cliente=cliente, pk=solicitud_id)
+            .first()
+        )
+        if solicitud is None:
+            # Misma respuesta para «no existe» y «es de otro cliente».
+            raise NoEncontrado("La solicitud no existe.")
+        if solicitud.estado != SolicitudCliente.PENDIENTE:
+            raise Conflicto(
+                "Solo puedes cancelar solicitudes que recepción aún no revisa."
+            )
+        solicitud.delete()
+
+
+def completar_solicitud(cliente, solicitud_id: int) -> SolicitudCliente:
+    """El cliente marca como «completa» una solicitud ya aprobada por recepción."""
+    with transaction.atomic():
+        solicitud = (
+            SolicitudCliente.objects.select_for_update()
+            .filter(cliente=cliente, pk=solicitud_id)
+            .first()
+        )
+        if solicitud is None:
+            raise NoEncontrado("La solicitud no existe.")
+        if solicitud.estado != SolicitudCliente.APROBADA:
+            raise Conflicto("Solo puedes completar solicitudes aprobadas.")
+        solicitud.estado = SolicitudCliente.COMPLETADA
+        solicitud.save(update_fields=["estado"])
+    return obtener_solicitud(solicitud.pk)
+
+
 def foto_solicitud(solicitud, foto_id: int | None = None) -> dict:
     """Imagen de la solicitud como data URL; sin id, la primera."""
     fotos = FotoSolicitud.objects.filter(solicitud=solicitud)
